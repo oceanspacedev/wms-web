@@ -28,12 +28,14 @@ class ReauditAction
                 Select::make('origin_city')
                     ->label('Kota Asal Pengiriman')
                     ->options(fn (FreightInvoice $record): array => FreightInvoiceForm::origins($record->expedition_id))
-                    ->default(fn (FreightInvoice $record): ?string => $record->origin_city ?? FreightInvoiceForm::defaultOrigin($record->expedition_id))
+                    ->default(fn (FreightInvoice $record): array => $record->originCities() ?: FreightInvoiceForm::defaultOrigins($record->expedition_id))
+                    ->multiple()
                     ->searchable()
-                    ->required(),
+                    ->required()
+                    ->helperText('Bisa pilih satu atau beberapa kota asal pengiriman.'),
             ])
             ->action(function (FreightInvoice $record, array $data): void {
-                $record->update(['origin_city' => $data['origin_city']]);
+                $record->update(['origin_city' => FreightInvoice::encodeOriginCities($data['origin_city'] ?? null)]);
 
                 ProcessFreightReconciliationJob::dispatch($record);
 

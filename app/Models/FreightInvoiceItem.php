@@ -198,7 +198,9 @@ class FreightInvoiceItem extends Model
 
         return match ($this->audit_status) {
             'revisi_darat' => 'Harusnya DARAT: '.self::kg($weight).' kg × Rp '.self::rupiah($agreed),
-            'discrepancy_rate' => 'Tarif lebih mahal Rp '.self::rupiah((float) $this->billed_rate - $agreed).'/kg dari kontrak',
+            'discrepancy_rate' => str_contains((string) $this->audit_notes, 'Tarif Flat')
+                ? 'Ongkir flat lebih mahal dari kontrak Rp '.self::rupiah($agreed)
+                : 'Tarif lebih mahal Rp '.self::rupiah((float) $this->billed_rate - $agreed).'/kg dari kontrak',
             'discrepancy_weight' => 'Berat harusnya '.self::kg($weight).' kg',
             'discrepancy_both' => 'Harusnya '.self::kg($weight).' kg × Rp '.self::rupiah($agreed),
             'missing_rate', 'unrecognized' => 'Belum terverifikasi: tarif rute belum ada',
@@ -217,6 +219,22 @@ class FreightInvoiceItem extends Model
         // ECO/UDARA yang tarifnya belum ada di kontrak, tapi tidak lebih mahal dari DARAT rute yang sama
         if (str_contains((string) $this->audit_notes, 'belum ada di Tarif Kontrak')) {
             return 'Sesuai: tidak lebih mahal dari tarif DARAT';
+        }
+
+        if (str_contains((string) $this->audit_notes, 'Tarif Flat Kontrak')) {
+            $billedShipping = max(0.0, (float) $this->billed_total - (float) $this->billed_insurance);
+
+            if ($billedShipping < $agreed - 0.5) {
+                return 'Sesuai: lebih murah dari kontrak flat Rp '.self::rupiah($agreed);
+            }
+
+            $reason = 'Sesuai kontrak flat: Rp '.self::rupiah($agreed);
+
+            if ((float) $this->billed_insurance > 0) {
+                $reason .= ' + asuransi Rp '.self::rupiah((float) $this->billed_insurance);
+            }
+
+            return $reason;
         }
 
         if ((float) $this->billed_rate > 0 && (float) $this->billed_rate < $agreed - 0.5) {

@@ -141,4 +141,32 @@ class ExpeditionRateCard extends Model
 
         return null;
     }
+
+    /**
+     * Daftar kota asal aktif milik suatu ekspedisi (memanfaatkan Loose Index Scan + cache agar tetap <10 ms
+     * walau tabel memiliki ratusan ribu baris seperti J&T Cargo).
+     *
+     * @return array<string, string>
+     */
+    public static function activeOriginsForExpedition(int $expeditionId): array
+    {
+        $version = self::routeCacheVersion();
+
+        return Cache::remember(
+            "freight_invoice_origins:v{$version}:exp_{$expeditionId}",
+            now()->addHours(12),
+            function () use ($expeditionId): array {
+                $origins = self::query()
+                    ->where('expedition_id', $expeditionId)
+                    ->where('is_active', true)
+                    ->groupBy('expedition_id', 'is_active', 'origin_depo')
+                    ->pluck('origin_depo', 'origin_depo')
+                    ->all();
+
+                ksort($origins, SORT_NATURAL | SORT_FLAG_CASE);
+
+                return $origins;
+            },
+        );
+    }
 }

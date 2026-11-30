@@ -67,6 +67,50 @@ class FreightInvoice extends Model
     ];
 
     /**
+     * Gabungkan satu atau beberapa kota asal menjadi teks rapi untuk disimpan di kolom origin_city.
+     */
+    public static function encodeOriginCities(mixed $value): ?string
+    {
+        $cities = self::decodeOriginCities($value);
+
+        return $cities !== [] ? implode(', ', $cities) : null;
+    }
+
+    /**
+     * Pecah nilai origin_city (teks dipisah koma atau array) menjadi daftar kota asal unik.
+     *
+     * @return list<string>
+     */
+    public static function decodeOriginCities(mixed $value): array
+    {
+        if (blank($value)) {
+            return [];
+        }
+
+        $items = is_array($value) ? $value : explode(',', (string) $value);
+        $result = [];
+
+        foreach ($items as $item) {
+            $clean = trim((string) $item);
+            if ($clean !== '' && ! in_array($clean, $result, true)) {
+                $result[] = $clean;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Daftar kota asal pengiriman yang dipilih pada invoice ini.
+     *
+     * @return list<string>
+     */
+    public function originCities(): array
+    {
+        return self::decodeOriginCities($this->origin_city);
+    }
+
+    /**
      * @return BelongsTo<Expedition, $this>
      */
     public function expedition(): BelongsTo
