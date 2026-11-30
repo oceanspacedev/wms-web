@@ -56,8 +56,11 @@ class FreightReconciliationService
             // Delete previous items if re-auditing
             $invoice->items()->delete();
 
-            $rateCards = $this->rateCardIndex($invoice->expedition_id);
-            $origins = collect($rateCards)->flatten()->map(fn (ExpeditionRateCard $card): string => $this->upper($card->origin_depo))->unique()->values()->all();
+            $invoiceOrigins = $invoice->originCities();
+            $rateContext = $this->loadRateCardContext($invoice->expedition_id, $rawItems, $invoiceOrigins);
+            $rateCards = $rateContext['index'];
+            $origins = $rateContext['origins'];
+            $resolvedInvoiceOrigins = $this->resolveOrigins($invoiceOrigins, $origins);
             $expedition = $invoice->expedition;
 
             // Pre-load Data Pengiriman (csa_shipments) dalam batch query untuk pencocokan resi, SJ, & smart fallback
@@ -102,7 +105,9 @@ class FreightReconciliationService
                 $expectedTotal = $billedTotal;
                 $agreedRate = 0.0;
                 $matchedMinKg = 1.0;
-                $originDepo = $this->resolveOrigin([$item['origin_depo'] ?? '', $invoice->origin_city], $origins);
+                $itemOrigin = $this->resolveOrigin([$item['origin_depo'] ?? ''], $origins);
+                $candidateOrigins = $itemOrigin !== null ? [$itemOrigin] : $resolvedInvoiceOrigins;
+                $originDepo = $candidateOrigins[0] ?? null;
 
                 // 1. DUPLICATE CHECK & CEK TARIF KONTRAK
                 if (! empty($noResi) && isset($previousResi[$noResi])) {
@@ -110,9 +115,17 @@ class FreightReconciliationService
                     $auditNotes[] = "Resi sudah pernah ditagihkan pada Faktur #{$previousResi[$noResi]}";
                     $expectedTotal = 0.0;
                 } else {
-                    $destinations = $this->destinationKeys([$item['destination_city'] ?? '']);
+                    $destinations = $this->destinationKeys([
+                        $item['destination_district'] ?? '',
+                        $item['destination_city'] ?? '',
+                    ]);
                     $destinationLabel = $destinations[0] ?? '-';
-                    $rateCard = $this->findRateCard($rateCards, $originDepo, $destinations, $service);
+                    $billedShipping = max(0.0, $billedTotal - $billedInsurance);
+                    $rateMatch = $this->findRateCardForOrigins($rateCards, $candidateOrigins, $destinations, $service, $billedWeight, $billedShipping);
+                    $rateCard = $rateMatch['card'] ?? null;
+                    if ($rateMatch !== null) {
+                        $originDepo = $rateMatch['origin'];
+                    }
 
                     if ($rateCard) {
                         $agreedRate = (float) $rateCard->rate_per_kg;
@@ -120,51 +133,73 @@ class FreightReconciliationService
                         $hasWeightIssue = false;
                         $chargeWeight = $billedWeight;
 
-                        if ($grossWeight > 0) {
-                            // Berat ditagih = berat timbang dibulatkan ke atas, minimal min. kg di Tarif Kontrak
-                            $expectedWeight = max(ceil(round($grossWeight, 2)), (float) $rateCard->min_kg);
+                        if ($rateCard->pricing_type === ExpeditionRateCard::PRICING_FLAT) {
+                            $contractFlatCost = round($agreedRate, 2);
+                            $hasRateIssue = $billedShipping > $contractFlatCost + 0.5;
 
-                            if ($billedWeight > $expectedWeight + 0.5) {
-                                $hasWeightIssue = true;
-                                $chargeWeight = $expectedWeight;
-                                $auditNotes[] = "Berat Lebih: Ditagih {$this->kg($billedWeight)} kg vs seharusnya {$this->kg($expectedWeight)} kg (timbang {$this->kg($grossWeight)} kg, min. {$this->kg((float) $rateCard->min_kg)} kg)";
+                            if ($hasRateIssue) {
+                                $auditNotes[] = 'Tarif Flat Melebihi Kontrak: Ditagih Rp '.$this->rupiah($billedShipping).' vs Tarif Flat Kontrak Rp '.$this->rupiah($contractFlatCost).' (+Rp '.$this->rupiah($billedShipping - $contractFlatCost).')';
+                            } elseif ($billedShipping < $contractFlatCost - 0.5) {
+                                $auditNotes[] = 'Lebih murah dari Tarif Flat Kontrak (Rp '.$this->rupiah($contractFlatCost).')';
+                            } else {
+                                $auditNotes[] = 'Tarif Flat Kontrak: Rp '.$this->rupiah($contractFlatCost);
+                            }
+
+                            $auditStatus = $hasRateIssue ? 'discrepancy_rate' : 'matched';
+
+                            if ($auditStatus !== 'matched') {
+                                $expectedTotal = min($billedTotal, round($contractFlatCost + $billedInsurance, 2));
+                            }
+                        } else {
+                            if ($grossWeight > 0) {
+                                // Berat ditagih = berat timbang dibulatkan ke atas, minimal min. kg di Tarif Kontrak
+                                $expectedWeight = max(ceil(round($grossWeight, 2)), (float) $rateCard->min_kg);
+
+                                if ($billedWeight > $expectedWeight + 0.5) {
+                                    $hasWeightIssue = true;
+                                    $chargeWeight = $expectedWeight;
+                                    $auditNotes[] = "Berat Lebih: Ditagih {$this->kg($billedWeight)} kg vs seharusnya {$this->kg($expectedWeight)} kg (timbang {$this->kg($grossWeight)} kg, min. {$this->kg((float) $rateCard->min_kg)} kg)";
+                                }
+                            }
+
+                            // Bandingkan ongkir dengan minimal tagihan kontrak (mis. paket flat 1–2 kg Rp 7.000 vs min 3 kg Rp 9.900 tetap Sesuai)
+                            $contractMinCost = round(max($chargeWeight, $matchedMinKg) * $agreedRate, 2);
+                            $hasRateIssue = $billedRate > 0
+                                && $billedRate > $agreedRate + 0.5
+                                && $billedShipping > $contractMinCost + 0.5;
+
+                            if ($hasRateIssue) {
+                                $auditNotes[] = 'Tarif Melebihi Kontrak: Ditagih Rp '.$this->rupiah($billedRate).'/kg vs Tarif Kontrak Rp '.$this->rupiah($agreedRate).'/kg (+Rp '.$this->rupiah($billedRate - $agreedRate).'/kg)';
+                            } elseif ($billedRate > 0 && $billedRate < $agreedRate - 0.5) {
+                                $auditNotes[] = 'Lebih murah dari Tarif Kontrak (Rp '.$this->rupiah($agreedRate).'/kg)';
+                            } elseif ($billedRate > $agreedRate + 0.5 && $billedShipping <= $contractMinCost + 0.5) {
+                                $auditNotes[] = "Sesuai: ongkir Rp {$this->rupiah($billedShipping)} tidak melebihi minimal kontrak ({$this->kg(max($chargeWeight, $matchedMinKg))} kg × Rp {$this->rupiah($agreedRate)} = Rp {$this->rupiah($contractMinCost)})";
+                            }
+
+                            $auditStatus = match (true) {
+                                $hasWeightIssue && $hasRateIssue => 'discrepancy_both',
+                                $hasWeightIssue => 'discrepancy_weight',
+                                $hasRateIssue => 'discrepancy_rate',
+                                default => 'matched',
+                            };
+
+                            // Sesuai berarti dibayar penuh; yang bermasalah dihitung ulang dengan Tarif Kontrak
+                            if ($auditStatus !== 'matched') {
+                                $contractTotal = round($chargeWeight * ($billedRate > 0 ? min($billedRate, $agreedRate) : $agreedRate) + $billedInsurance, 2);
+                                $expectedTotal = min($billedTotal, $contractTotal);
                             }
                         }
-
-                        // Bandingkan ongkir dengan minimal tagihan kontrak (mis. paket flat 1–2 kg Rp 7.000 vs min 3 kg Rp 9.900 tetap Sesuai)
-                        $contractMinCost = round(max($chargeWeight, $matchedMinKg) * $agreedRate, 2);
-                        $billedShipping = max(0.0, $billedTotal - $billedInsurance);
-                        $hasRateIssue = $billedRate > 0
-                            && $billedRate > $agreedRate + 0.5
-                            && $billedShipping > $contractMinCost + 0.5;
-
-                        if ($hasRateIssue) {
-                            $auditNotes[] = 'Tarif Melebihi Kontrak: Ditagih Rp '.$this->rupiah($billedRate).'/kg vs Tarif Kontrak Rp '.$this->rupiah($agreedRate).'/kg (+Rp '.$this->rupiah($billedRate - $agreedRate).'/kg)';
-                        } elseif ($billedRate > 0 && $billedRate < $agreedRate - 0.5) {
-                            $auditNotes[] = 'Lebih murah dari Tarif Kontrak (Rp '.$this->rupiah($agreedRate).'/kg)';
-                        } elseif ($billedRate > $agreedRate + 0.5 && $billedShipping <= $contractMinCost + 0.5) {
-                            $auditNotes[] = "Sesuai: ongkir Rp {$this->rupiah($billedShipping)} tidak melebihi minimal kontrak ({$this->kg(max($chargeWeight, $matchedMinKg))} kg × Rp {$this->rupiah($agreedRate)} = Rp {$this->rupiah($contractMinCost)})";
-                        }
-
-                        $auditStatus = match (true) {
-                            $hasWeightIssue && $hasRateIssue => 'discrepancy_both',
-                            $hasWeightIssue => 'discrepancy_weight',
-                            $hasRateIssue => 'discrepancy_rate',
-                            default => 'matched',
-                        };
-
-                        // Sesuai berarti dibayar penuh; yang bermasalah dihitung ulang dengan Tarif Kontrak
-                        if ($auditStatus !== 'matched') {
-                            $contractTotal = round($chargeWeight * ($billedRate > 0 ? min($billedRate, $agreedRate) : $agreedRate) + $billedInsurance, 2);
-                            $expectedTotal = min($billedTotal, $contractTotal);
-                        }
                     } elseif ($service !== null && $service !== 'DARAT'
-                        && ($darat = $this->findRateCard($rateCards, $originDepo, $destinations, 'DARAT'))) {
+                        && ($daratMatch = $this->findRateCardForOrigins($rateCards, $candidateOrigins, $destinations, 'DARAT', $billedWeight, $billedShipping)) !== null) {
                         // Layanan yang ditagih (mis. ECO/UDARA) belum ada tarifnya: bandingkan dengan tarif DARAT rute yang sama
+                        $originDepo = $daratMatch['origin'];
+                        $darat = $daratMatch['card'];
                         $agreedRate = (float) $darat->rate_per_kg;
                         $matchedMinKg = max(1.0, (float) $darat->min_kg);
                         $daratWeight = max($grossWeight > 0 ? ceil(round($grossWeight, 2)) : $billedWeight, (float) $darat->min_kg);
-                        $daratCost = round($daratWeight * $agreedRate, 2);
+                        $daratCost = $darat->pricing_type === ExpeditionRateCard::PRICING_FLAT
+                            ? round($agreedRate, 2)
+                            : round($daratWeight * $agreedRate, 2);
 
                         if ($billedTotal - $billedInsurance <= $daratCost + 0.5) {
                             $auditStatus = 'matched';
@@ -177,14 +212,15 @@ class FreightReconciliationService
                     } else {
                         // Belum bisa dinilai (bukan koreksi): dihitung terpisah sebagai "belum terverifikasi"
                         $auditStatus = 'missing_rate';
-                        $route = ($originDepo ?? '(kota asal belum dipilih)').' → '.$destinationLabel.($service ? " ({$service})" : '');
+                        $routeOrigin = $candidateOrigins !== [] ? implode(' / ', $candidateOrigins) : '(kota asal belum dipilih)';
+                        $route = $routeOrigin.' → '.$destinationLabel.($service ? " ({$service})" : '');
                         $auditNotes[] = "Tarif Kontrak untuk rute {$route} belum terdaftar";
                         $expectedTotal = 0.0;
                     }
                 }
 
                 // 2. COCOKKAN KE DATA PENGIRIMAN (Update Pengiriman All Depo / csa_shipments)
-                $resolvedOrigin = $originDepo ?? (($item['origin_depo'] ?? '') ?: ($invoice->origin_city ?: null));
+                $resolvedOrigin = $originDepo ?? (($item['origin_depo'] ?? '') ?: ($invoiceOrigins[0] ?? null));
                 $shipmentMatch = $this->matchAndSummarizeShipment(
                     noResi: $noResi,
                     noSj: $noSj,
@@ -241,6 +277,12 @@ class FreightReconciliationService
                 $resiKey = $noResi ?: ($noSj ?: '-');
                 $manual = $manualApprovals->get($resiKey);
 
+                $destDistrict = trim((string) ($item['destination_district'] ?? ''));
+                $destCity = trim((string) ($item['destination_city'] ?? ''));
+                $storedDestination = ($destDistrict !== '' && $destCity !== '' && strtoupper($destDistrict) !== strtoupper($destCity))
+                    ? "{$destDistrict}, {$destCity}"
+                    : ($destCity ?: ($destDistrict ?: null));
+
                 $itemsToInsert[] = [
                     'freight_invoice_id' => $invoice->id,
                     'csa_shipment_id' => $shipmentMatch['csa_shipment_id'],
@@ -251,7 +293,7 @@ class FreightReconciliationService
                     'shipment_brand' => $finalBrand,
                     'shipment_nominal_sj' => $finalNominalSj,
                     'origin_depo' => $originDepo ?? (($item['origin_depo'] ?? '') ?: null),
-                    'destination_city' => ($item['destination_city'] ?? '') ?: null,
+                    'destination_city' => $storedDestination,
                     'service_type' => $billedService ?: null,
                     'billed_weight' => $billedWeight,
                     'actual_weight' => $actualWeight,
@@ -383,20 +425,10 @@ class FreightReconciliationService
                 }
 
                 $firstNonEmpty = strtolower(trim((string) (collect($data)->first(fn ($val) => trim((string) $val) !== '') ?? '')));
-                if (in_array($firstNonEmpty, ['total', 'grand total', 'sub total', 'subtotal', 'ppn', 'terbilang'], true)
-                    || str_starts_with($firstNonEmpty, 'total')
-                    || str_starts_with($firstNonEmpty, 'ppn')
-                    || str_starts_with($firstNonEmpty, 'grand total')
-                    || str_starts_with($firstNonEmpty, 'terbilang')
-                    || str_contains($firstNonEmpty, 'info pembayaran')) {
-                    continue;
-                }
-
                 $row = array_combine($header, array_pad($data, count($header), ''));
                 $normalized = $this->mapNormalizedFields($row);
 
-                $resi = strtoupper(trim((string) $normalized['no_resi_awb']));
-                if (in_array($resi, ['TOTAL', 'GRAND TOTAL', 'SUBTOTAL', 'PPN', 'TERBILANG'], true) || str_starts_with($resi, 'INFO PEMBAYARAN')) {
+                if ($this->isSummaryOrFooterRow($firstNonEmpty, $normalized)) {
                     continue;
                 }
 
@@ -419,9 +451,9 @@ class FreightReconciliationService
         $sheets = $this->reader->sheets($filePath);
         $invoiceSheets = [];
 
-        foreach ($sheets as $sheetPath) {
+        foreach ($sheets as $sheetName => $sheetPath) {
             if ($this->sheetLooksLikeInvoice($filePath, $sheetPath, $sharedStrings)) {
-                $invoiceSheets[] = $sheetPath;
+                $invoiceSheets[$sheetName] = $sheetPath;
             }
         }
 
@@ -429,11 +461,12 @@ class FreightReconciliationService
             throw new Exception('Tidak menemukan sheet invoice ekspedisi pada file Excel');
         }
 
-        $allRows = [];
+        $parsedSheets = [];
 
-        foreach ($invoiceSheets as $invoiceSheet) {
+        foreach ($invoiceSheets as $sheetName => $invoiceSheet) {
             $headerMap = [];
             $isNextRowSubheader = false;
+            $sheetRows = [];
 
             foreach ($this->reader->iterateRows($filePath, $invoiceSheet, $sharedStrings) as $cells) {
                 unset($cells['_row']);
@@ -480,17 +513,7 @@ class FreightReconciliationService
                     }
                 }
 
-                // Lewati baris footer ringkasan tagihan (Total, Ppn, Grand Total, Terbilang, Info Rekening)
                 $firstNonEmpty = strtolower(trim((string) (collect($cells)->first(fn ($val) => trim((string) $val) !== '') ?? '')));
-                if (in_array($firstNonEmpty, ['total', 'grand total', 'sub total', 'subtotal', 'ppn', 'terbilang'], true)
-                    || str_starts_with($firstNonEmpty, 'total')
-                    || str_starts_with($firstNonEmpty, 'ppn')
-                    || str_starts_with($firstNonEmpty, 'grand total')
-                    || str_starts_with($firstNonEmpty, 'terbilang')
-                    || str_contains($firstNonEmpty, 'info pembayaran')) {
-                    continue;
-                }
-
                 $mappedRow = [];
 
                 foreach ($cells as $column => $value) {
@@ -500,18 +523,138 @@ class FreightReconciliationService
 
                 $normalized = $this->mapNormalizedFields($mappedRow);
 
-                $resi = strtoupper(trim((string) $normalized['no_resi_awb']));
-                if (in_array($resi, ['TOTAL', 'GRAND TOTAL', 'SUBTOTAL', 'PPN', 'TERBILANG'], true) || str_starts_with($resi, 'INFO PEMBAYARAN')) {
+                if ($this->isSummaryOrFooterRow($firstNonEmpty, $normalized)) {
                     continue;
                 }
 
                 if ($normalized['no_resi_awb'] !== '' || $normalized['no_sj'] !== '') {
-                    $allRows[] = $normalized;
+                    $sheetRows[] = $normalized;
+                }
+            }
+
+            if ($sheetRows !== []) {
+                $parsedSheets[] = ['name' => (string) $sheetName, 'rows' => $sheetRows];
+            }
+        }
+
+        return $this->mergeParsedSheets($parsedSheets);
+    }
+
+    /**
+     * Gabungkan baris dari beberapa sheet invoice tanpa menggandakan resi bila workbook memuat sheet revisi
+     * (mis. sheet "ALL" + sheet "RV12112026" untuk daftar resi yang sama).
+     *
+     * @param  list<array{name: string, rows: list<array<string, mixed>>}>  $parsedSheets
+     * @return list<array<string, mixed>>
+     */
+    protected function mergeParsedSheets(array $parsedSheets): array
+    {
+        if (count($parsedSheets) <= 1) {
+            return $parsedSheets[0]['rows'] ?? [];
+        }
+
+        $allRows = [];
+        $seenResis = [];
+
+        foreach ($parsedSheets as $sheet) {
+            $sheetResis = [];
+
+            foreach ($sheet['rows'] as $row) {
+                $resi = $this->upper((string) ($row['no_resi_awb'] ?? ''));
+                if ($this->isValidIdentifier($resi)) {
+                    $sheetResis[$resi] = true;
+                }
+            }
+
+            if ($seenResis !== [] && $sheetResis !== []) {
+                $overlapCount = count(array_intersect_key($sheetResis, $seenResis));
+
+                if (($overlapCount / count($sheetResis)) >= 0.5) {
+                    $isRevisionSheet = (bool) preg_match('/(^|[\s_\-])(rv\d*|rev\d*|revisi|final|fix)\b/i', $sheet['name']);
+
+                    if ($isRevisionSheet || $overlapCount === count($sheetResis)) {
+                        // Sheet revisi menggantikan baris resi yang sama dari sheet sebelumnya
+                        $allRows = array_values(array_filter(
+                            $allRows,
+                            fn (array $row): bool => ! isset($sheetResis[$this->upper((string) ($row['no_resi_awb'] ?? ''))]),
+                        ));
+                    } else {
+                        // Sheet rekap/duplikat parsial: hanya tambahkan resi yang belum terbaca
+                        $sheet['rows'] = array_values(array_filter(
+                            $sheet['rows'],
+                            fn (array $row): bool => ! isset($seenResis[$this->upper((string) ($row['no_resi_awb'] ?? ''))]),
+                        ));
+                    }
+                }
+            }
+
+            foreach ($sheet['rows'] as $row) {
+                $allRows[] = $row;
+                $resi = $this->upper((string) ($row['no_resi_awb'] ?? ''));
+                if ($this->isValidIdentifier($resi)) {
+                    $seenResis[$resi] = true;
                 }
             }
         }
 
         return $allRows;
+    }
+
+    /**
+     * Lewati baris void, footer ringkasan tagihan (Total, PPN, Stamp Fee, Summary Amount, COD Billing, dsb.),
+     * serta baris catatan teks tanpa data pengiriman.
+     *
+     * @param  array<string, mixed>  $normalized
+     */
+    protected function isSummaryOrFooterRow(string $firstNonEmpty, array $normalized): bool
+    {
+        if (strtoupper(trim((string) ($normalized['void_status'] ?? ''))) === 'VOID') {
+            return true;
+        }
+
+        $exactSkip = [
+            'total', 'grand total', 'sub total', 'subtotal', 'ppn', 'terbilang',
+            'summary amount', 'cod billing', 'cod amount', 'cod fee', 'vat-cod fee',
+            'shipping billing', 'shipping', 'diskon shipping', 'insurance', 'return',
+            'stamp fee', 'invoice amount', 'different', 'yang tidak sesuai',
+        ];
+
+        $prefixSkip = [
+            'total', 'ppn', 'grand total', 'terbilang', 'cod ', 'vat-cod',
+            'pph23', 'pph ', 'shipping invoice', 'diskon ', 'stamp fee', 'invoice amount', 'summary',
+        ];
+
+        $resiLower = strtolower(trim((string) ($normalized['no_resi_awb'] ?? '')));
+
+        foreach ([$firstNonEmpty, $resiLower] as $candidate) {
+            if ($candidate === '') {
+                continue;
+            }
+
+            if (in_array($candidate, $exactSkip, true)) {
+                return true;
+            }
+
+            foreach ($prefixSkip as $prefix) {
+                if (str_starts_with($candidate, $prefix)) {
+                    return true;
+                }
+            }
+
+            if (str_contains($candidate, 'info pembayaran') || str_contains($candidate, 'yang tidak sesuai')) {
+                return true;
+            }
+        }
+
+        // Baris catatan/prosa tanpa kota asal, tujuan, SJ, dan tanpa angka di kolom resi
+        if ($normalized['destination_city'] === ''
+            && $normalized['origin_depo'] === ''
+            && $normalized['no_sj'] === ''
+            && ! preg_match('/\d/', (string) ($normalized['no_resi_awb'] ?? ''))) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -538,6 +681,10 @@ class FreightReconciliationService
 
     protected function textLooksLikeInvoiceHeader(string $joined): bool
     {
+        if (str_contains($joined, 'pricelist')) {
+            return false;
+        }
+
         $hasWaybill = str_contains($joined, 'waybill');
         $isDepotLog = ! $hasWaybill && str_contains($joined, 'nomor sj')
             && (str_contains($joined, 'depo') || str_contains($joined, 'berat'));
@@ -638,6 +785,7 @@ class FreightReconciliationService
             'shipment_date' => null,
             'recipient_name' => '',
             'origin_depo' => '',
+            'destination_district' => '',
             'destination_city' => '',
             'service_type' => '',
             'gross_weight' => 0.0,
@@ -649,10 +797,12 @@ class FreightReconciliationService
             'invoice_reff_note' => '',
             'invoice_brand' => '',
             'invoice_nominal_sj' => 0.0,
+            'void_status' => '',
         ];
 
         $filled = [];
         $koli = 0.0;
+        $senderFallback = '';
 
         foreach ($row as $key => $val) {
             $field = $this->fieldForHeader((string) $key);
@@ -660,6 +810,15 @@ class FreightReconciliationService
 
             // Kolom pertama yang cocok dipakai, kecuali total: kolom total paling kanan adalah total akhir tagihan
             if ($field === null || $v === '' || (isset($filled[$field]) && $field !== 'billed_total')) {
+                continue;
+            }
+
+            if ($field === 'sender_name') {
+                if ($senderFallback === '') {
+                    $senderFallback = $v;
+                }
+                $filled['sender_name'] = true;
+
                 continue;
             }
 
@@ -689,6 +848,14 @@ class FreightReconciliationService
                 'billed_rate', 'billed_insurance', 'billed_total', 'invoice_nominal_sj' => Rupiah::parse($v),
                 default => $v,
             };
+        }
+
+        if ($res['invoice_badan_usaha'] === '' && $senderFallback !== '') {
+            $res['invoice_badan_usaha'] = $senderFallback;
+        }
+
+        if ($res['destination_city'] === '' && $res['destination_district'] !== '') {
+            $res['destination_city'] = $res['destination_district'];
         }
 
         // Untuk ekspedisi bertarif per koli (mis. Karya Mandiri) yang tidak punya kolom berat (kg),
@@ -739,46 +906,178 @@ class FreightReconciliationService
     protected function fieldForHeader(string $header): ?string
     {
         $h = strtolower(trim((string) preg_replace('/\s+/', ' ', $header)));
+
+        if ($h === ''
+            || str_contains($h, 'cek')
+            || str_contains($h, 'ket')
+            || str_contains($h, 'outlet')
+            || str_contains($h, 'branch')
+            || str_contains($h, 'province')
+            || str_contains($h, 'provinsi')
+            || str_contains($h, 'handphone')
+            || str_contains($h, 'address')
+            || str_contains($h, 'alamat')
+            || str_contains($h, 'company')
+            || str_contains($h, 'waybill source')
+            || str_contains($h, 'waybill freight')
+            || str_contains($h, 'insured amount')
+            || str_contains($h, 'total quantity')
+            || str_contains($h, 'quantity')
+            || str_contains($h, 'cod')
+            || str_contains($h, 'disc')
+            || str_contains($h, 'pph')
+            || str_contains($h, 'vat')
+            || str_contains($h, 'return')
+            || str_contains($h, 'dpp')
+            || str_contains($h, 'handling fee')
+            || str_contains($h, 'other fee')
+            || str_contains($h, 'packing material')
+            || str_contains($h, 'additional charges')
+            || str_contains($h, 'home installation')
+            || str_contains($h, 'standard shipping')
+            || str_contains($h, 'payment type')
+            || str_contains($h, 'seller name')
+            || str_contains($h, 'customer code')
+            || str_contains($h, 'order no')
+            || str_contains($h, 'item name')
+            || str_contains($h, 'item description')
+            || str_contains($h, 'item value')
+            || str_contains($h, 'fragile')
+            || str_contains($h, 'shipping finance')
+            || $h === 'notes'
+            || $h === 'receipt time'
+            || str_starts_with($h, 'pod ')
+            || str_starts_with($h, 'pod/')) {
+            return null;
+        }
+
         // "Berat (kg)", "Gross Weight"; bukan "Tarif/Kg"
         $isWeight = str_contains($h, 'berat') || str_contains($h, 'weight') || str_contains($h, 'chargeable')
             || str_contains($h, '(kg)') || $h === 'kg';
 
         return match (true) {
-            $h === '' || str_contains($h, 'cek') || str_contains($h, 'ket') => null,
-            str_contains($h, 'tanggal') || str_contains($h, 'tgl') || $h === 'date' => 'shipment_date',
-            str_contains($h, 'penerima') || str_contains($h, 'receiver') || str_contains($h, 'dealer') || str_contains($h, 'toko') || str_contains($h, 'consignee') => 'recipient_name',
-            str_contains($h, 'pengirim') || str_contains($h, 'sender') => 'invoice_badan_usaha',
-            str_contains($h, 'nominal') || $h === 'ammount' || $h === 'amount' => 'invoice_nominal_sj',
+            $h === 'void status' || $h === 'void' => 'void_status',
+            str_contains($h, 'tanggal') || str_contains($h, 'tgl') || $h === 'date' || str_contains($h, 'shipping time') || str_contains($h, 'sending time') => 'shipment_date',
+            str_contains($h, 'penerima') || str_contains($h, 'receiver') || str_contains($h, 'recipient') || str_contains($h, 'dealer') || str_contains($h, 'toko') || str_contains($h, 'consignee') => 'recipient_name',
             str_contains($h, 'badan usaha') => 'invoice_badan_usaha',
+            str_contains($h, 'pengirim') || str_contains($h, 'sender') || str_contains($h, 'customer name') => 'sender_name',
+            str_contains($h, 'nominal') || $h === 'ammount' || $h === 'amount' => 'invoice_nominal_sj',
             str_contains($h, 'reffnote') || str_contains($h, 'reff note') || $h === 'reff' => 'invoice_reff_note',
             $h === 'brand' || str_starts_with($h, 'brand ') => 'invoice_brand',
             str_contains($h, 'resi') || str_contains($h, 'awb') || str_contains($h, 'abill') || str_contains($h, 'shipment') || str_contains($h, 'waybill') || in_array($h, ['cn', 'connote', 'stt'], true) => 'no_resi_awb',
             (bool) preg_match('/\b(nomor|no)\.?\s*sj\b|surat jalan|faktur|^sj$/', $h) => 'no_sj',
             str_contains($h, 'asal') || str_contains($h, 'origin') || str_contains($h, 'depo') => 'origin_depo',
-            str_contains($h, 'service') || str_contains($h, 'layanan') => 'service_type',
-            str_contains($h, 'asuransi') || str_contains($h, 'insurance') => 'billed_insurance',
+            str_contains($h, 'service') || str_contains($h, 'layanan') || str_contains($h, 'express type') || str_contains($h, 'product type') => 'service_type',
+            str_contains($h, 'asuransi') || str_contains($h, 'insurance') || str_contains($h, 'protection') => 'billed_insurance',
             $isWeight && (str_contains($h, 'gross') || str_contains($h, 'aktual') || str_contains($h, 'actual')) => 'gross_weight',
             $isWeight => 'billed_weight',
             in_array($h, ['koli', 'colly', 'colli', 'qty koli', 'jml koli'], true) => 'koli',
-            str_contains($h, 'total') || str_contains($h, 'ongkir') || str_contains($h, 'jumlah') || str_contains($h, 'biaya') => 'billed_total',
-            str_contains($h, 'tarif') || str_contains($h, 'rate') || str_contains($h, 'harga') => 'billed_rate',
+            str_contains($h, 'price per kg') || str_contains($h, 'biaya per kg') || str_contains($h, 'tarif/kg') || str_contains($h, 'tarif per kg') => 'billed_rate',
+            str_contains($h, 'shipping invoice') || str_contains($h, 'total') || str_contains($h, 'ongkir') || str_contains($h, 'jumlah') || str_contains($h, 'biaya') => 'billed_total',
+            str_contains($h, 'tarif') || str_contains($h, 'rate') || str_contains($h, 'harga') || str_contains($h, 'price') => 'billed_rate',
+            str_contains($h, 'destination district') || str_contains($h, 'kecamatan') => 'destination_district',
             str_contains($h, 'tujuan') || str_contains($h, 'kota') || str_contains($h, 'dest') => 'destination_city',
             default => null,
         };
     }
 
     /**
-     * Tarif Kontrak aktif ekspedisi, diindeks per "ASAL|TUJUAN" (kota maupun kecamatan tujuan).
+     * Muat hanya Tarif Kontrak yang relevan dengan asal & tujuan pada invoice ini (hindari OOM pada ekspedisi
+     * dengan ratusan ribu rate card seperti J&T Cargo).
      *
-     * @return array<string, list<ExpeditionRateCard>>
+     * @param  array<int, array<string, mixed>>  $rawItems
+     * @param  list<string>  $invoiceOrigins
+     * @return array{origins: list<string>, index: array<string, list<ExpeditionRateCard>>}
      */
-    protected function rateCardIndex(?int $expeditionId): array
+    protected function loadRateCardContext(?int $expeditionId, array $rawItems, array $invoiceOrigins): array
     {
+        if ($expeditionId === null) {
+            return ['origins' => [], 'index' => []];
+        }
+
+        $originsByUpper = [];
+        $rawOrigins = ExpeditionRateCard::activeOriginsForExpedition($expeditionId);
+
+        foreach ($rawOrigins as $originValue) {
+            $upper = $this->upper((string) $originValue);
+            if ($upper !== '') {
+                $originsByUpper[$upper][] = (string) $originValue;
+            }
+        }
+
+        $origins = array_keys($originsByUpper);
+
+        if ($origins === [] || $rawItems === []) {
+            return ['origins' => $origins, 'index' => []];
+        }
+
+        $neededOriginsUpper = [];
+        foreach ($this->resolveOrigins($invoiceOrigins, $origins) as $resolvedInvoiceOrigin) {
+            $neededOriginsUpper[$resolvedInvoiceOrigin] = true;
+        }
+
+        $neededDestinations = [];
+
+        foreach ($rawItems as $item) {
+            $resolved = $this->resolveOrigin([$item['origin_depo'] ?? ''], $origins);
+            if ($resolved !== null) {
+                $neededOriginsUpper[$resolved] = true;
+            }
+
+            foreach ($this->destinationKeys([$item['destination_district'] ?? '', $item['destination_city'] ?? '']) as $destKey) {
+                $neededDestinations[$destKey] = true;
+            }
+        }
+
+        if ($neededOriginsUpper === [] || $neededDestinations === []) {
+            return ['origins' => $origins, 'index' => []];
+        }
+
+        $dbOrigins = [];
+        foreach (array_keys($neededOriginsUpper) as $upperOrigin) {
+            foreach ($originsByUpper[$upperOrigin] ?? [] as $rawOrigin) {
+                $dbOrigins[$rawOrigin] = true;
+            }
+        }
+        $dbOriginList = array_keys($dbOrigins);
+        $destinationList = array_keys($neededDestinations);
+        $columns = ['id', 'origin_depo', 'destination_city', 'destination_district', 'service_type', 'pricing_type', 'rate_per_kg', 'min_kg'];
+        $isSqlite = DB::connection()->getDriverName() === 'sqlite';
+
+        $cardsById = [];
+
+        foreach (array_chunk($destinationList, 250) as $destChunk) {
+            $cityQuery = ExpeditionRateCard::query()
+                ->where('expedition_id', $expeditionId)
+                ->where('is_active', true)
+                ->whereIn('origin_depo', $dbOriginList);
+
+            $districtQuery = ExpeditionRateCard::query()
+                ->where('expedition_id', $expeditionId)
+                ->where('is_active', true)
+                ->whereIn('origin_depo', $dbOriginList);
+
+            if ($isSqlite) {
+                $placeholders = implode(', ', array_fill(0, count($destChunk), '?'));
+                $cityQuery->whereRaw("UPPER(destination_city) IN ({$placeholders})", $destChunk);
+                $districtQuery->whereRaw("UPPER(destination_district) IN ({$placeholders})", $destChunk);
+            } else {
+                $cityQuery->whereIn('destination_city', $destChunk);
+                $districtQuery->whereIn('destination_district', $destChunk);
+            }
+
+            foreach ($cityQuery->get($columns) as $card) {
+                $cardsById[$card->id] = $card;
+            }
+
+            foreach ($districtQuery->get($columns) as $card) {
+                $cardsById[$card->id] = $card;
+            }
+        }
+
         $index = [];
 
-        $cards = ExpeditionRateCard::where('expedition_id', $expeditionId)->where('is_active', true)->get();
-
-        foreach ($cards as $card) {
+        foreach ($cardsById as $card) {
             $destinations = array_unique(array_filter([$this->upper($card->destination_city), $this->upper($card->destination_district)]));
 
             foreach ($destinations as $destination) {
@@ -786,32 +1085,142 @@ class FreightReconciliationService
             }
         }
 
-        return $index;
+        return ['origins' => $origins, 'index' => $index];
     }
 
     /**
-     * Tarif termurah untuk rute & layanan; ejaan tujuan dicoba berurutan.
+     * Cari Tarif Kontrak terbaik di antara beberapa kandidat kota asal yang dipilih user.
+     * Bila lebih dari satu kota asal punya tarif untuk tujuan yang sama, prioritaskan yang tidak overcharge
+     * dan paling mendekati ongkir yang ditagihkan.
+     *
+     * @param  array<string, list<ExpeditionRateCard>>  $index
+     * @param  list<string>  $candidateOrigins
+     * @param  list<string>  $destinations
+     * @return array{origin: string, card: ExpeditionRateCard}|null
+     */
+    protected function findRateCardForOrigins(
+        array $index,
+        array $candidateOrigins,
+        array $destinations,
+        ?string $service,
+        float $billedWeight,
+        float $billedShipping,
+    ): ?array {
+        $matches = [];
+
+        foreach ($candidateOrigins as $order => $origin) {
+            $card = $this->findRateCard($index, $origin, $destinations, $service, $billedWeight);
+            if ($card !== null) {
+                $expectedCost = $card->pricing_type === ExpeditionRateCard::PRICING_FLAT
+                    ? round((float) $card->rate_per_kg, 2)
+                    : round(max($billedWeight, max(1.0, (float) $card->min_kg)) * (float) $card->rate_per_kg, 2);
+
+                $matches[] = [
+                    'origin' => $origin,
+                    'card' => $card,
+                    'overcharged' => $billedShipping > $expectedCost + 0.5 ? 1 : 0,
+                    'diff' => abs($billedShipping - $expectedCost),
+                    'order' => $order,
+                ];
+            }
+        }
+
+        if ($matches === []) {
+            return null;
+        }
+
+        if (count($matches) === 1) {
+            return ['origin' => $matches[0]['origin'], 'card' => $matches[0]['card']];
+        }
+
+        usort($matches, fn (array $a, array $b): int => [$a['overcharged'], $a['diff'], $a['order']] <=> [$b['overcharged'], $b['diff'], $b['order']]);
+
+        return ['origin' => $matches[0]['origin'], 'card' => $matches[0]['card']];
+    }
+
+    /**
+     * Petakan daftar kota asal yang dipilih user ke nama origin_depo di Tarif Kontrak.
+     *
+     * @param  list<string>  $candidates
+     * @param  list<string>  $origins
+     * @return list<string>
+     */
+    protected function resolveOrigins(array $candidates, array $origins): array
+    {
+        $resolved = [];
+
+        foreach ($candidates as $candidate) {
+            $match = $this->resolveOrigin([$candidate], $origins);
+            if ($match !== null && ! in_array($match, $resolved, true)) {
+                $resolved[] = $match;
+            }
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * Tarif kontrak untuk rute, layanan, dan tier berat (membedakan tarif flat 0–10 kg vs per_kg 10+ kg).
      *
      * @param  array<string, list<ExpeditionRateCard>>  $index
      * @param  list<string>  $destinations
      */
-    protected function findRateCard(array $index, ?string $origin, array $destinations, ?string $service): ?ExpeditionRateCard
-    {
+    protected function findRateCard(
+        array $index,
+        ?string $origin,
+        array $destinations,
+        ?string $service,
+        float $billedWeight = 1.0,
+    ): ?ExpeditionRateCard {
         if ($origin === null) {
             return null;
         }
 
         foreach ($destinations as $destination) {
-            $candidates = array_filter(
+            $candidates = array_values(array_filter(
                 $index[$origin.'|'.$destination] ?? [],
                 fn (ExpeditionRateCard $card): bool => $service === null || $this->normalizeService($card->service_type) === $service,
-            );
+            ));
 
-            if ($candidates !== []) {
-                usort($candidates, fn (ExpeditionRateCard $a, ExpeditionRateCard $b): int => (float) $a->rate_per_kg <=> (float) $b->rate_per_kg);
-
-                return $candidates[0];
+            if ($candidates === []) {
+                continue;
             }
+
+            if ($billedWeight > 1.0) {
+                $nonDoc = array_values(array_filter(
+                    $candidates,
+                    fn (ExpeditionRateCard $card): bool => $card->pricing_type !== ExpeditionRateCard::PRICING_DOC,
+                ));
+
+                if ($nonDoc !== []) {
+                    $candidates = $nonDoc;
+                }
+            }
+
+            $flatCards = array_values(array_filter(
+                $candidates,
+                fn (ExpeditionRateCard $card): bool => $card->pricing_type === ExpeditionRateCard::PRICING_FLAT,
+            ));
+            $perKgCards = array_values(array_filter(
+                $candidates,
+                fn (ExpeditionRateCard $card): bool => $card->pricing_type === ExpeditionRateCard::PRICING_PER_KG,
+            ));
+
+            if ($flatCards !== [] && $perKgCards !== []) {
+                $minPerKg = min(array_map(
+                    fn (ExpeditionRateCard $card): float => max(1.0, (float) $card->min_kg),
+                    $perKgCards,
+                ));
+
+                $pool = ($minPerKg > 1.0 && $billedWeight < $minPerKg) ? $flatCards : $perKgCards;
+                usort($pool, fn (ExpeditionRateCard $a, ExpeditionRateCard $b): int => (float) $a->rate_per_kg <=> (float) $b->rate_per_kg);
+
+                return $pool[0];
+            }
+
+            usort($candidates, fn (ExpeditionRateCard $a, ExpeditionRateCard $b): int => (float) $a->rate_per_kg <=> (float) $b->rate_per_kg);
+
+            return $candidates[0];
         }
 
         return null;
@@ -1032,19 +1441,27 @@ class FreightReconciliationService
         $minDate = Carbon::parse($dates->min())->subDays(3)->toDateString();
         $maxDate = Carbon::parse($dates->max())->addDays(3)->toDateString();
 
-        $origin = $invoice->origin_city ?: ($origins[0] ?? null);
+        $originCandidates = $invoice->originCities();
+        if ($originCandidates === [] && isset($origins[0])) {
+            $originCandidates = [$origins[0]];
+        }
 
         $query = CsaShipment::query()
             ->whereBetween('tanggal_kirim', [$minDate.' 00:00:00', $maxDate.' 23:59:59'])
             ->whereNotNull('tujuan_dealer')
             ->where('tujuan_dealer', '!=', '');
 
-        if ($origin !== null && $origin !== '') {
-            $upperOrigin = strtoupper(trim($origin));
-            $query->where(function ($q) use ($upperOrigin) {
-                $q->where('target_sheet', $upperOrigin)
-                    ->orWhere('nama_gudang', $upperOrigin)
-                    ->orWhere('reff_note', 'LIKE', "%{$upperOrigin}%");
+        if ($originCandidates !== []) {
+            $upperOrigins = array_values(array_unique(array_map(
+                fn (string $origin): string => strtoupper(trim($origin)),
+                $originCandidates,
+            )));
+            $query->where(function ($q) use ($upperOrigins) {
+                $q->whereIn('target_sheet', $upperOrigins)
+                    ->orWhereIn('nama_gudang', $upperOrigins);
+                foreach ($upperOrigins as $upperOrigin) {
+                    $q->orWhere('reff_note', 'LIKE', "%{$upperOrigin}%");
+                }
             });
         }
 

@@ -31,7 +31,7 @@ class CreateFreightInvoice extends CreateRecord
                 ? $data['invoice_number']
                 : $this->invoiceNumberFromFileName((string) ($data['invoice_file_name'] ?? basename($relativePath))),
             'invoice_date' => now()->toDateString(),
-            'origin_city' => $data['origin_city'] ?? null,
+            'origin_city' => FreightInvoice::encodeOriginCities($data['origin_city'] ?? null),
             'file_path' => $fullPath,
             'status' => 'processing',
             'created_by' => auth()->id(),
