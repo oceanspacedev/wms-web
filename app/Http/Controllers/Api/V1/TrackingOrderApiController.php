@@ -70,7 +70,7 @@ class TrackingOrderApiController extends Controller
 
     #[Endpoint(
         title: 'Daftar surat jalan',
-        description: 'Mengembalikan halaman TrackingOrderResource milik user yang login (super admin melihat semua). Filter: kurir/nama_pengirim, date/tanggal_pengiriman, search (no_sj, dealer, alamat).',
+        description: 'Mengembalikan halaman TrackingOrderResource milik user yang login (super admin melihat semua). Filter: kurir/nama_pengirim, date/tanggal_pengiriman, search (no_sj termasuk ketikan asli kurir, dealer, alamat).',
     )]
     #[QueryParameter('kurir', 'Filter nama pengirim / kurir.', type: 'string')]
     #[QueryParameter('date', 'Tanggal pengiriman Y-m-d.', type: 'string', format: 'date')]
@@ -96,7 +96,11 @@ class TrackingOrderApiController extends Controller
         if ($request->filled('search')) {
             $search = $request->input('search');
             $query->where(function ($q) use ($search): void {
+                // No SJ disimpan sudah dirapikan: ketikan kurir ("SJ-2610006866") dicari lewat bentuk rapinya dan no_sj_input,
+                // supaya cek kirim ulang di outbox aplikasi tidak membuat SJ dobel
                 $q->where('no_sj', 'LIKE', "%{$search}%")
+                    ->orWhere('no_sj', TrackingOrder::normalizeNoSj($search))
+                    ->orWhere('no_sj_input', 'LIKE', "%{$search}%")
                     ->orWhere('nama_dealer', 'LIKE', "%{$search}%")
                     ->orWhere('address', 'LIKE', "%{$search}%");
             });
