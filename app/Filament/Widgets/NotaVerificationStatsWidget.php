@@ -22,6 +22,12 @@ class NotaVerificationStatsWidget extends StatsOverviewWidget
     protected ?string $pollingInterval = null;
 
     /**
+     * Langsung dirender bersama halaman: placeholder lazy lebih pendek dari statistiknya, jadi saat statistik
+     * termuat (sering baru bersama klik Simpan) panel Provider AI dan Verifikasi Nota terdorong turun.
+     */
+    protected static bool $isLazy = false;
+
+    /**
      * @return array<Stat>
      */
     protected function getStats(): array
