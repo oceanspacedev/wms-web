@@ -7,6 +7,8 @@
 | 'options' : pilihan dropdown per tab, diambil dari validasi data di spreadsheet (judul kolom yang ikut
 |             masuk daftar dan duplikat sudah dibuang). Kolom tanpa dropdown di suatu tab memakai gabungan
 |             pilihan semua tab. Nilai di luar daftar tetap bisa diketik lewat form "Lengkapi".
+|             'badan_usaha' di sini hanya ejaan dropdown spreadsheet (untuk urutan pilihan cabang dan ejaan yang
+|             dikirim ke Google Sheet); daftar badan usahanya sendiri diatur di master Badan Usaha.
 */
 
 return [

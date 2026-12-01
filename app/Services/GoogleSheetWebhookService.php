@@ -285,20 +285,33 @@ class GoogleSheetWebhookService
      *
      * @return array<int, mixed>
      */
+    /**
+     * Ejaan badan usaha yang ada di dropdown tab spreadsheet tujuan. Badan usaha dikenali lewat master, lalu
+     * ditulis dengan ejaan dropdown tab itu (nama master diutamakan bila ada di dropdown), supaya sel tidak
+     * ditandai tidak valid. Ejaan yang tidak dikenal master dikirim apa adanya.
+     */
+    private function sheetBadanUsaha(?string $raw, ?string $tab): string
+    {
+        $resolver = app(BadanUsahaResolver::class);
+        $badanUsaha = $resolver->resolve($raw);
+
+        if ($badanUsaha === null) {
+            return trim((string) $raw);
+        }
+
+        $sheetOptions = collect((array) config('data_pengiriman.options.'.mb_strtoupper(trim((string) $tab)).'.badan_usaha', []))
+            ->filter(fn (string $option): bool => $resolver->resolveId($option) === $badanUsaha->id);
+
+        return $sheetOptions->contains($badanUsaha->nama) ? $badanUsaha->nama : ($sheetOptions->first() ?? $badanUsaha->nama);
+    }
+
     public function transformShipmentToRow(CsaShipment $shipment): array
     {
         $tglOrder = $shipment->tanggal_order ? $shipment->tanggal_order->format('d/m/Y') : '';
         $tglKirim = $shipment->tanggal_kirim ? $shipment->tanggal_kirim->format('d/m/Y') : '';
 
         // Sesuaikan dengan data validation dropdown di Google Spreadsheet
-        $rawBu = trim((string) ($shipment->badan_usaha ?? ''));
-        $cleanBu = strtoupper(str_replace('.', '', $rawBu));
-        $badanUsaha = match ($cleanBu) {
-            'PT MEDIA SELULAR INDONESIA' => 'PT. MEDIA SELULAR INDONESIA',
-            'CV TOP SELULAR' => 'CV. TOP SELULAR',
-            'CV COMPLETE SELULAR' => 'CV. COMPLETE SELULAR',
-            default => $rawBu,
-        };
+        $badanUsaha = $this->sheetBadanUsaha($shipment->badan_usaha, $shipment->target_sheet);
 
         // Samakan nama ekspedisi CSA dengan pilihan dropdown kolom NAMA EKSPEDISI di Google Spreadsheet
         $rawEkspedisi = trim((string) ($shipment->nama_ekspedisi ?? ''));

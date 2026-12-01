@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\CsaShipment;
 use DateTimeImmutable;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -128,6 +129,7 @@ class ShipmentSpreadsheetImporter
                 $headerFound = true;
 
                 if ($replace) {
+                    $adminLinks = $this->adminLinks($tab);
                     $replaced = CsaShipment::query()
                         ->where('source', CsaShipment::SOURCE_SPREADSHEET)
                         ->where('target_sheet', $tab)
@@ -161,7 +163,54 @@ class ShipmentSpreadsheetImporter
             $imported += count($batch);
         }
 
+        $this->restoreAdminLinks($tab, $adminLinks ?? collect());
+
         return ['imported' => $imported, 'replaced' => $replaced];
+    }
+
+    /**
+     * Tautan Surat Jalan yang ditetapkan admin di baris spreadsheet tab ini, sebelum barisnya diganti upload baru.
+     *
+     * @return Collection<int, object>
+     */
+    private function adminLinks(string $tab): Collection
+    {
+        return DB::table('csa_shipments')
+            ->where('source', CsaShipment::SOURCE_SPREADSHEET)
+            ->where('target_sheet', $tab)
+            ->where('link_source', CsaShipment::LINK_ADMIN)
+            ->get(['no_sj', 'badan_usaha', 'tujuan_dealer', 'total_nominal_sj', 'tanggal_kirim', 'tracking_order_id', 'linked_at', 'linked_by']);
+    }
+
+    /**
+     * Pasang lagi tautan admin ke baris baru yang isinya sama (No SJ, badan usaha, dealer, nominal, tanggal kirim);
+     * baris yang isinya berubah dibiarkan lepas supaya dicocokkan ulang.
+     *
+     * @param  Collection<int, object>  $links
+     */
+    private function restoreAdminLinks(string $tab, Collection $links): void
+    {
+        foreach ($links as $link) {
+            $id = DB::table('csa_shipments')
+                ->where('source', CsaShipment::SOURCE_SPREADSHEET)
+                ->where('target_sheet', $tab)
+                ->whereNull('tracking_order_id')
+                ->where('no_sj', $link->no_sj)
+                ->where('badan_usaha', $link->badan_usaha)
+                ->where('tujuan_dealer', $link->tujuan_dealer)
+                ->where('total_nominal_sj', $link->total_nominal_sj)
+                ->where('tanggal_kirim', $link->tanggal_kirim)
+                ->value('id');
+
+            if ($id !== null && DB::table('tracking_orders')->where('id', $link->tracking_order_id)->exists()) {
+                DB::table('csa_shipments')->where('id', $id)->update([
+                    'tracking_order_id' => $link->tracking_order_id,
+                    'link_source' => CsaShipment::LINK_ADMIN,
+                    'linked_at' => $link->linked_at,
+                    'linked_by' => $link->linked_by,
+                ]);
+            }
+        }
     }
 
     /**
@@ -216,6 +265,7 @@ class ShipmentSpreadsheetImporter
             'berat' => $record['berat'] ?? 0,
             'csa_import_id' => null,
             'source' => CsaShipment::SOURCE_SPREADSHEET,
+            'badan_usaha_id' => app(BadanUsahaResolver::class)->resolveId($record['badan_usaha'] ?? null),
             'kode_gudang' => 'SPREADSHEET',
             'target_sheet' => $tab,
             // Baris ini memang berasal dari Google Sheet, jadi tidak perlu dikirim ke sana lagi

@@ -64,6 +64,7 @@ class AdminPanelProvider extends PanelProvider
                 'Ekspedisi',
                 'Audit',
                 'Master Data',
+                'Pengaturan',
                 'Filament Shield',
                 'Developer & Tools',
             ])

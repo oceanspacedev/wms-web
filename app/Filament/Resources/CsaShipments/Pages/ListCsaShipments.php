@@ -6,6 +6,7 @@ use App\Filament\Resources\CsaShipments\CsaShipmentResource;
 use App\Jobs\ImportShipmentSpreadsheetJob;
 use App\Models\AppSetting;
 use App\Models\CsaShipment;
+use App\Services\BadanUsahaResolver;
 use App\Services\DataPengirimanExporter;
 use App\Services\TrackingOrderShipmentSyncService;
 use BezhanSalleh\FilamentShield\Support\Utils;
@@ -149,14 +150,14 @@ class ListCsaShipments extends ManageRecords
                         || (auth()->user()?->can('update', new CsaShipment) ?? false))
                     ->requiresConfirmation()
                     ->modalHeading('Sinkronisasi Data Surat Jalan')
-                    ->modalDescription('Mengambil data dari menu Surat Jalan berdasarkan Nomor SJ. Jika No SJ belum ada di Data Pengiriman (data CSA belum di-upload), baris baru dibuat otomatis; jika sudah ada, kolom kosong seperti alamat, kota, nama ekspedisi (INTERNAL), status pengiriman (Sudah Diterima), dan tanggal diterima dilengkapi tanpa menimpa data CSA atau isian admin.')
+                    ->modalDescription('Surat jalan ditautkan ke Data Pengiriman bila No SJ, badan usaha, nama dealer, dan harganya cocok (laporan CSA tanpa PPN dihitung × 1,11). Baris yang tertaut dilengkapi kolom kosongnya: alamat kirim, kota, nama ekspedisi (INTERNAL), status pengiriman (RECEIVED), dan tanggal diterima. Tautan yang ditetapkan admin tidak diubah; isian CSA dan admin tidak ditimpa.')
                     ->modalSubmitActionLabel('Sinkron Sekarang')
                     ->action(function (): void {
                         $stats = app(TrackingOrderShipmentSyncService::class)->syncAll(auth()->user()?->cabangScope());
 
                         Notification::make()
                             ->title('Sinkronisasi Surat Jalan selesai')
-                            ->body(number_format($stats['created'], 0, ',', '.').' data baru ditambahkan · '.number_format($stats['updated'], 0, ',', '.').' baris dilengkapi · '.number_format($stats['skipped'], 0, ',', '.').' sudah sesuai.')
+                            ->body(number_format($stats['linked'], 0, ',', '.').' baris baru tertaut · '.number_format($stats['unlinked'], 0, ',', '.').' tautan dilepas karena tidak lagi cocok · '.number_format($stats['guessed'], 0, ',', '.').' badan usaha surat jalan terisi.')
                             ->success()
                             ->send();
                     }),
@@ -500,25 +501,7 @@ class ListCsaShipments extends ManageRecords
 
     public static function canonicalBadanUsaha(string $raw): string
     {
-        $clean = strtoupper(trim((string) preg_replace('/\s+/', ' ', str_replace('"&"', '', $raw))));
-        $compact = trim((string) preg_replace('/\s+/', ' ', str_replace(['.', ','], ' ', $clean)));
-
-        if ($compact === '' || in_array($compact, ['BADAN USAHA', 'TIDAK ADA PENGIRIMAN', '-'], true)) {
-            return '';
-        }
-
-        return match (true) {
-            str_contains($compact, 'MEDIA SELUL') || str_contains($compact, 'MDIA SELUL') => 'PT. MEDIA SELULAR INDONESIA',
-            str_contains($compact, 'TOP SELUL') || str_contains($compact, 'TOP SELLUL') || in_array($compact, ['CV TOP', 'CVTOP', 'TOP SELULAR'], true) => 'CV. TOP SELULAR',
-            str_contains($compact, 'COMPLETE SELUL') || str_contains($compact, 'COMPLETE SELLUL') => 'CV. COMPLETE SELULAR',
-            str_contains($compact, 'SATU MEDIA') => 'PT. SATU MEDIA INDONESIA',
-            str_contains($compact, 'RETAIL INDONESIA') => 'PT. RETAIL INDONESIA SELALU MAJU',
-            str_contains($compact, 'MAJU TEKNO') || str_contains($compact, 'MAJU TECNO') => 'CV. MAJU TEKNOLOGI',
-            str_contains($compact, 'COMPLETE SOLUSI NUSANTARA') => 'PT. COMPLETE SOLUSI NUSANTARA',
-            str_contains($compact, 'SATU BISNIS INDONESIA') => 'PT. SATU BISNIS INDONESIA',
-            str_contains($compact, 'DATA SELULAR TEKNOLOGI') => 'PT. DATA SELULAR TEKNOLOGI',
-            default => $clean,
-        };
+        return app(BadanUsahaResolver::class)->canonicalName($raw);
     }
 
     /**

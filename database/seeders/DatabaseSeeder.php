@@ -24,6 +24,8 @@ class DatabaseSeeder extends Seeder
             '--all' => true,
             '--panel' => 'admin',
             '--option' => 'policies_and_permissions',
+            // Policy yang sudah ada di repo tidak ditulis ulang (seeder ini juga jalan di setiap test)
+            '--ignore-existing-policies' => true,
         ]);
 
         $superAdminRole = Role::firstOrCreate(['name' => Utils::getSuperAdminName(), 'guard_name' => 'web']);

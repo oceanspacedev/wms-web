@@ -42,6 +42,8 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::get('/courier/drivers', [TrackingOrderApiController::class, 'drivers'])->name('courier.drivers');
     Route::get('/courier/summary', [TrackingOrderApiController::class, 'courierSummary'])->name('courier.summary');
 
+    Route::get('/badan-usaha', [TrackingOrderApiController::class, 'badanUsaha'])->name('badan-usaha.index');
+
     Route::get('/tracking-orders', [TrackingOrderApiController::class, 'index'])->name('tracking-orders.index');
     Route::post('/tracking-orders', [TrackingOrderApiController::class, 'store'])->name('tracking-orders.store');
     // Document numbers may contain slashes (SJ/MKM/0042), so the lookup segment takes the rest of the path.

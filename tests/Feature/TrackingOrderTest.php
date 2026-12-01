@@ -24,11 +24,12 @@ use Mockery\MockInterface;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+use Tests\Support\ImportsCsaReports;
 use Tests\TestCase;
 
 class TrackingOrderTest extends TestCase
 {
-    use RefreshDatabase;
+    use ImportsCsaReports, RefreshDatabase;
 
     public function test_super_admin_can_access_tracking_orders_index(): void
     {
@@ -186,19 +187,10 @@ class TrackingOrderTest extends TestCase
             'notes' => 'Titip di satpam',
         ]);
 
-        $shipment = CsaShipment::where('no_sj', '2611009999')->sole();
-        $this->assertSame(CsaShipment::SOURCE_SURAT_JALAN, $shipment->source);
-        $this->assertSame('GMBDG', $shipment->kode_gudang);
-        $this->assertSame('BANDUNG', $shipment->target_sheet);
-        $this->assertSame('TOKO MAJU JAYA', $shipment->tujuan_dealer);
-        $this->assertSame('Jl. Soekarno Hatta No. 12, Bandung City, West Java', $shipment->alamat_kirim);
-        $this->assertSame('BANDUNG', $shipment->nama_kota);
-        $this->assertSame('INTERNAL', $shipment->nama_ekspedisi);
-        $this->assertEquals(4500000, (float) $shipment->total_nominal_sj);
-        $this->assertSame('Sudah Diterima', $shipment->status_pengiriman);
-        $this->assertSame('2026-11-21', $shipment->tanggal_diterima?->toDateString());
+        // Data Pengiriman hanya masuk dari upload laporan: surat jalan tidak membuat baris sendiri
+        $this->assertSame(0, CsaShipment::where('no_sj', '2611009999')->count());
 
-        // 2. Nanti laporan CSA berisi No SJ yang sama di-upload -> digabung ke baris tersebut, tanpa duplikat
+        // 2. Nanti laporan CSA berisi No SJ yang sama di-upload -> kolom kosongnya langsung dilengkapi dari surat jalan
         $import = CsaImport::create([
             'file_name' => 'csa-nov.xlsx',
             'file_path' => 'csa-imports/csa-nov.xlsx',
@@ -246,17 +238,42 @@ class TrackingOrderTest extends TestCase
 
         (new ProcessCsaImportJob($import))->handle(app(CsaExcelParserService::class));
 
-        $this->assertSame(1, CsaShipment::where('no_sj', '2611009999')->count());
-        $shipment->refresh();
+        $shipment = CsaShipment::where('no_sj', '2611009999')->sole();
         $this->assertSame(CsaShipment::SOURCE_CSA, $shipment->source);
         $this->assertSame('TOKO MAJU JAYA RESMI', $shipment->tujuan_dealer);
         $this->assertSame('TECNO', $shipment->brand);
-        // Alamat, kota & status penerimaan dari Surat Jalan tetap dipertahankan saat CSA kosong
+        // Alamat, kota & status penerimaan diisi dari Surat Jalan karena di laporan CSA kosong
         $this->assertSame('Jl. Soekarno Hatta No. 12, Bandung City, West Java', $shipment->alamat_kirim);
         $this->assertSame('BANDUNG', $shipment->nama_kota);
         $this->assertSame('INTERNAL', $shipment->nama_ekspedisi);
-        $this->assertSame('Sudah Diterima', $shipment->status_pengiriman);
+        $this->assertSame('RECEIVED', $shipment->status_pengiriman);
         $this->assertSame('2026-11-21', $shipment->tanggal_diterima?->toDateString());
+    }
+
+    public function test_csa_upload_promotes_a_legacy_surat_jalan_row_instead_of_adding_a_duplicate(): void
+    {
+        $legacy = $this->legacySuratJalanRow('2611007001', badanUsaha: null);
+
+        $this->importCsaReport([['no_sj' => '2611007001', 'badan_usaha' => 'PT. MEDIA SELULAR INDONESIA', 'tujuan_dealer' => 'TOKO LAMA RESMI']]);
+
+        $shipment = CsaShipment::where('no_sj', '2611007001')->sole();
+        $this->assertTrue($shipment->is($legacy));
+        $this->assertSame(CsaShipment::SOURCE_CSA, $shipment->source);
+        $this->assertSame('PT. MEDIA SELULAR INDONESIA', $shipment->badan_usaha);
+        $this->assertSame('TOKO LAMA RESMI', $shipment->tujuan_dealer);
+    }
+
+    public function test_csa_upload_adds_its_own_row_when_the_legacy_surat_jalan_row_belongs_to_another_badan_usaha(): void
+    {
+        $legacy = $this->legacySuratJalanRow('2611007002', badanUsaha: 'CV. TOP SELULAR');
+
+        $this->importCsaReport([['no_sj' => '2611007002', 'badan_usaha' => 'PT. MEDIA SELULAR INDONESIA', 'tujuan_dealer' => 'TOKO LAMA RESMI']]);
+
+        $this->assertSame(CsaShipment::SOURCE_SURAT_JALAN, $legacy->refresh()->source);
+        $this->assertSame('CV. TOP SELULAR', $legacy->badan_usaha);
+        $uploaded = CsaShipment::where('no_sj', '2611007002')->whereKeyNot($legacy->id)->sole();
+        $this->assertSame(CsaShipment::SOURCE_CSA, $uploaded->source);
+        $this->assertSame('PT. MEDIA SELULAR INDONESIA', $uploaded->badan_usaha);
     }
 
     public function test_manual_sync_action_backfills_existing_surat_jalan_without_overwriting_csa_fields(): void
@@ -273,9 +290,11 @@ class TrackingOrderTest extends TestCase
         $existingCsa = CsaShipment::create([
             'source' => CsaShipment::SOURCE_CSA,
             'no_sj' => 'SJ-EXIST-01',
+            'badan_usaha' => 'PT. MEDIA SELULAR INDONESIA',
             'kode_gudang' => 'GMCRB',
             'target_sheet' => 'CIREBON',
             'tujuan_dealer' => 'DEALER RESMI CSA',
+            'total_nominal_sj' => 1500000,
             'alamat_kirim' => null,
             'nama_kota' => null,
             'nama_ekspedisi' => 'RAX',
@@ -287,7 +306,9 @@ class TrackingOrderTest extends TestCase
             TrackingOrder::create([
                 'user_id' => $admin->id,
                 'no_sj' => 'SJ-EXIST-01',
-                'nama_dealer' => 'NAMA BEDA DI SJ',
+                // Dealer (ejaan kurir) dan nominal sama: pengiriman yang sama
+                'nama_dealer' => 'Dealer Resmi Csa',
+                'jumlah_value_nota' => 1500000,
                 'alamat_dealer' => 'Plumbon',
                 'address' => 'Kisabalanang, Marikangen, Kec. Plumbon, Kabupaten Cirebon',
                 'tanggal_pengiriman' => '2026-11-23',
@@ -311,14 +332,8 @@ class TrackingOrderTest extends TestCase
             ->callAction('syncTrackingOrders')
             ->assertNotified('Sinkronisasi Surat Jalan selesai');
 
-        // SJ yang CSA-nya belum upload otomatis masuk Data Pengiriman
-        $created = CsaShipment::where('no_sj', 'SJ-BELUM-CSA')->sole();
-        $this->assertSame(CsaShipment::SOURCE_SURAT_JALAN, $created->source);
-        $this->assertSame('TOKO BARU', $created->tujuan_dealer);
-        $this->assertSame('Jl. Siliwangi No. 88, Kota Cirebon, Jawa Barat', $created->alamat_kirim);
-        $this->assertSame('CIREBON', $created->nama_kota);
-        $this->assertSame('INTERNAL', $created->nama_ekspedisi);
-        $this->assertSame('Sudah Diterima', $created->status_pengiriman);
+        // SJ yang laporan CSA-nya belum di-upload dilewati, tidak dibuatkan baris
+        $this->assertNull(CsaShipment::where('no_sj', 'SJ-BELUM-CSA')->first());
 
         // Baris CSA yang sudah ada dilengkapi kolom kosongnya; data CSA & admin tetap utuh
         $existingCsa->refresh();
@@ -326,7 +341,7 @@ class TrackingOrderTest extends TestCase
         $this->assertSame('RAX', $existingCsa->nama_ekspedisi);
         $this->assertSame('Kisabalanang, Marikangen, Kec. Plumbon, Kabupaten Cirebon', $existingCsa->alamat_kirim);
         $this->assertSame('KAB. CIREBON', $existingCsa->nama_kota);
-        $this->assertSame('Sudah Diterima', $existingCsa->status_pengiriman);
+        $this->assertSame(CsaShipment::STATUS_RECEIVED, $existingCsa->status_pengiriman);
         $this->assertSame('2026-11-23', $existingCsa->tanggal_diterima?->toDateString());
 
         // Tombol sinkron hanya ada di Data Pengiriman, tidak di halaman Surat Jalan
@@ -342,9 +357,11 @@ class TrackingOrderTest extends TestCase
         $customStatusShipment = CsaShipment::create([
             'source' => CsaShipment::SOURCE_CSA,
             'no_sj' => 'SJ-CUSTOM-STATUS',
+            'badan_usaha' => 'PT. MEDIA SELULAR INDONESIA',
             'kode_gudang' => 'GMCRB',
             'target_sheet' => 'CIREBON',
             'tujuan_dealer' => 'DEALER CUSTOM',
+            'total_nominal_sj' => 1500000,
             'status_pengiriman' => 'DITERIMA GUDANG',
             'tanggal_kirim' => '2026-11-25',
         ]);
@@ -353,6 +370,7 @@ class TrackingOrderTest extends TestCase
             'user_id' => $courier->id,
             'no_sj' => 'SJ-CUSTOM-STATUS',
             'nama_dealer' => 'DEALER CUSTOM',
+            'jumlah_value_nota' => 1500000,
             'tanggal_pengiriman' => '2026-11-26',
             'nama_penerima' => 'Rina',
         ]);
@@ -361,10 +379,21 @@ class TrackingOrderTest extends TestCase
         $this->assertSame('DITERIMA GUDANG', $customStatusShipment->status_pengiriman);
 
         // SJ tanpa nama_penerima & foto_penerima tetap kosong sampai penerima diisi
+        CsaShipment::create([
+            'source' => CsaShipment::SOURCE_CSA,
+            'no_sj' => 'SJ-PENDING-01',
+            'badan_usaha' => 'PT. MEDIA SELULAR INDONESIA',
+            'kode_gudang' => 'GMCRB',
+            'target_sheet' => 'CIREBON',
+            'tujuan_dealer' => 'DEALER PENDING',
+            'total_nominal_sj' => 2000000,
+        ]);
+
         $pendingOrder = TrackingOrder::create([
             'user_id' => $courier->id,
             'no_sj' => 'SJ-PENDING-01',
             'nama_dealer' => 'DEALER PENDING',
+            'jumlah_value_nota' => 2000000,
             'tanggal_pengiriman' => '2026-11-26',
         ]);
 
@@ -373,7 +402,7 @@ class TrackingOrderTest extends TestCase
 
         $pendingOrder->update(['nama_penerima' => 'Doni']);
         $pendingShipment->refresh();
-        $this->assertSame('Sudah Diterima', $pendingShipment->status_pengiriman);
+        $this->assertSame(CsaShipment::STATUS_RECEIVED, $pendingShipment->status_pengiriman);
         $this->assertSame('2026-11-26', $pendingShipment->tanggal_diterima?->toDateString());
     }
 
@@ -387,5 +416,51 @@ class TrackingOrderTest extends TestCase
         $user->givePermissionTo($permissions);
 
         return $user;
+    }
+
+    /**
+     * Baris Data Pengiriman yang dulu dibuat otomatis dari surat jalan sebelum laporannya di-upload.
+     * Baris seperti ini tidak dibuat lagi, tapi yang lama masih ada.
+     */
+    private function legacySuratJalanRow(string $noSj, ?string $badanUsaha): CsaShipment
+    {
+        return CsaShipment::create([
+            'source' => CsaShipment::SOURCE_SURAT_JALAN,
+            'no_sj' => $noSj,
+            'badan_usaha' => $badanUsaha,
+            'kode_gudang' => 'SURAT_JALAN',
+            'target_sheet' => 'SURAT JALAN',
+            'tujuan_dealer' => 'TOKO LAMA',
+        ]);
+    }
+
+    public function test_received_status_spellings_are_normalized_to_received(): void
+    {
+        $statuses = [
+            'Diterima' => 'RECEIVED',
+            'SUDAH DI TERIMA' => 'RECEIVED',
+            'DI TERIMA' => 'RECEIVED',
+            'DI  TERIMA' => 'RECEIVED',
+            ' sudah diterima ' => 'RECEIVED',
+            // Arti lain atau berisi nama penerima: tidak disentuh
+            'BELUM DI TERIMA' => 'BELUM DI TERIMA',
+            'diterima oleh AGUS' => 'diterima oleh AGUS',
+            'DITERIMA (B1)' => 'DITERIMA (B1)',
+        ];
+
+        $shipments = collect($statuses)->keys()->mapWithKeys(fn (string $status, int $index): array => [$status => CsaShipment::create([
+            'source' => CsaShipment::SOURCE_SPREADSHEET,
+            'no_sj' => '26110090'.str_pad((string) $index, 2, '0', STR_PAD_LEFT),
+            'kode_gudang' => 'GM',
+            'target_sheet' => 'CIREBON',
+            'tanggal_kirim' => '2026-11-20',
+            'status_pengiriman' => $status,
+        ])]);
+
+        $this->artisan('surat-jalan:backfill')->assertSuccessful();
+
+        foreach ($statuses as $before => $after) {
+            $this->assertSame($after, $shipments[$before]->refresh()->status_pengiriman, "Status \"{$before}\"");
+        }
     }
 }

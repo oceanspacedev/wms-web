@@ -52,7 +52,7 @@ class HomeApiController extends Controller
                     'delivered' => $trackingDelivered,
                     'pending' => max(0, $trackingTotal - $trackingDelivered),
                     'items' => TrackingOrderResource::collection(
-                        $trackingOrders->latest('id')->limit($limit)->get()
+                        $trackingOrders->with(['depo', 'badanUsaha'])->latest('id')->limit($limit)->get()
                     ),
                 ],
                 'purchase_orders' => [

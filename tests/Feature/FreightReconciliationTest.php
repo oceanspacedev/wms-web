@@ -532,6 +532,31 @@ class FreightReconciliationTest extends TestCase
         }
     }
 
+    public function test_invoice_counts_a_sale_and_its_tax_inclusive_sheet_copy_once(): void
+    {
+        $data = [
+            'kode_gudang' => 'GMCRB', 'target_sheet' => 'CIREBON', 'no_sj' => '2610000407',
+            'no_resi_awb' => '1364514633', 'badan_usaha' => 'CV. TOP SELULAR',
+            'tujuan_dealer' => 'ABADI JAYA', 'tanggal_kirim' => '2026-10-11',
+        ];
+        CsaShipment::create([...$data, 'source' => CsaShipment::SOURCE_SPREADSHEET, 'total_nominal_sj' => 1110000, 'berat' => 2]);
+        $sale = CsaShipment::create([...$data, 'source' => CsaShipment::SOURCE_CSA, 'total_nominal_sj' => 1000000]);
+        $invoice = FreightInvoice::create([
+            'expedition_id' => $this->expedition->id, 'invoice_number' => 'INV-SJ-0407',
+            'invoice_date' => now(), 'origin_city' => 'CIREBON', 'status' => 'processing',
+        ]);
+
+        $result = app(FreightReconciliationService::class)->reconcile($invoice, [[
+            'no_resi_awb' => '1364514633', 'destination_city' => 'INDRAMAYU',
+            'service_type' => 'EZ', 'billed_weight' => 2, 'billed_rate' => 8000, 'billed_total' => 16000,
+        ]]);
+
+        $item = $result->items->sole();
+        $this->assertSame($sale->id, $item->csa_shipment_id);
+        $this->assertSame(1000000.0, (float) $item->shipment_nominal_sj);
+        $this->assertSame(2.0, (float) $item->shipment_weight);
+    }
+
     public function test_reconciliation_enriches_items_from_data_pengiriman_by_resi_and_checks_warehouse_weight(): void
     {
         // Dua SJ digabung dalam 1 resi (plus 1 baris duplikat identik yang tidak boleh terhitung ganda)

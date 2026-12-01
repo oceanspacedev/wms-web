@@ -10,10 +10,12 @@ use App\Models\AppSetting;
 use App\Models\CsaImport;
 use App\Models\CsaShipment;
 use App\Models\Expedition;
+use App\Models\TrackingOrder;
 use App\Models\User;
 use App\Services\CsaExcelParserService;
 use App\Services\DataPengirimanExporter;
 use App\Services\ShipmentSpreadsheetImporter;
+use App\Services\TrackingOrderShipmentSyncService;
 use App\Support\ShipmentOptions;
 use BezhanSalleh\FilamentShield\Support\Utils;
 use DateTimeImmutable;
@@ -29,6 +31,7 @@ use OpenSpout\Common\Entity\Row;
 use OpenSpout\Common\Entity\Style\Style;
 use OpenSpout\Reader\XLSX\Reader;
 use OpenSpout\Writer\XLSX\Writer;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
@@ -93,7 +96,27 @@ class DataPengirimanTest extends TestCase
         $this->assertSame('RESI-CSA', $shipment->no_resi_awb);
     }
 
-    public function test_upload_skips_sj_already_imported_from_the_spreadsheet_with_the_same_total(): void
+    public function test_unlink_keeps_receipt_values_confirmed_later_by_the_sales_report(): void
+    {
+        $sale = $this->shipment('SJ-KONFIRMASI', 'CIREBON');
+        $order = TrackingOrder::create([
+            'no_sj' => $sale->no_sj, 'jumlah_value_nota' => 1000000,
+            'nama_dealer' => $sale->tujuan_dealer, 'nama_penerima' => 'Rina', 'tanggal_pengiriman' => '2026-09-03',
+        ]);
+        $this->assertTrue($sale->refresh()->hasSjFilledValue('tanggal_diterima'));
+        $report = $this->import();
+        $this->fakeParser([$this->parsedItem($sale->no_sj, ['tanggal_diterima' => '2026-09-03', 'status_pengiriman' => 'RECEIVED'])]);
+        (new ProcessCsaImportJob($report))->handle(app(CsaExcelParserService::class));
+
+        app(TrackingOrderShipmentSyncService::class)->unlink($order, collect([$sale]));
+
+        $sale->refresh();
+        $this->assertSame('2026-09-03', $sale->tanggal_diterima->toDateString());
+        $this->assertSame('RECEIVED', $sale->status_pengiriman);
+        $this->assertNull($sale->nama_ekspedisi);
+    }
+
+    public function test_upload_records_each_sale_and_only_skips_sending_matching_rows_back_to_the_sheet(): void
     {
         $spreadsheet = ['source' => CsaShipment::SOURCE_SPREADSHEET, 'total_nominal_sj' => 1000000, 'nama_ekspedisi' => 'RAX'];
         $sama = $this->shipment('SJ-SAMA', 'CIREBON', $spreadsheet);
@@ -102,6 +125,7 @@ class DataPengirimanTest extends TestCase
         $this->shipment('SJ-TOTAL-KOSONG', 'CIREBON', [...$spreadsheet, 'total_nominal_sj' => 0]);
         $this->shipment('SJ-TOTAL-BEDA', 'CIREBON', $spreadsheet);
         $this->shipment('SJ-CABANG-LAIN', 'BANDUNG', $spreadsheet);
+        $this->shipment('SJ-BU-LAIN', 'CIREBON', [...$spreadsheet, 'badan_usaha' => 'CV. TOP SELULAR']);
 
         $import = $this->import();
         $this->fakeParser([
@@ -110,26 +134,80 @@ class DataPengirimanTest extends TestCase
             $this->parsedItem('SJ-TOTAL-KOSONG'),
             $this->parsedItem('SJ-TOTAL-BEDA', ['total_nominal_sj' => 1500000]),
             $this->parsedItem('SJ-CABANG-LAIN'),
+            $this->parsedItem('SJ-BU-LAIN'),
             $this->parsedItem('SJ-BARU'),
         ]);
         (new ProcessCsaImportJob($import))->handle(app(CsaExcelParserService::class));
 
-        // Identik (No SJ + total di cabang yang sama): dilewati dan data spreadsheet tidak ditimpa
-        $this->assertSame(1, CsaShipment::where('no_sj', 'SJ-SAMA')->count());
         $this->assertSame('RAX', $sama->fresh()->nama_ekspedisi);
         $this->assertSame(CsaShipment::SOURCE_SPREADSHEET, $sama->fresh()->source);
-        $this->assertSame(1, CsaShipment::where('no_sj', 'SJ-PPN')->count());
-        $this->assertSame(1, CsaShipment::where('no_sj', 'SJ-TOTAL-KOSONG')->count());
-
-        // Total beda atau cabang lain: tetap masuk sebagai baris baru dengan No SJ yang sama
-        $this->assertSame(2, CsaShipment::where('no_sj', 'SJ-TOTAL-BEDA')->count());
-        $this->assertSame(2, CsaShipment::where('no_sj', 'SJ-CABANG-LAIN')->count());
-        $this->assertSame(1, CsaShipment::where('no_sj', 'SJ-BARU')->count());
+        $this->assertSame('1000000.40', $import->shipments()->where('no_sj', 'SJ-SAMA')->sole()->total_nominal_sj);
+        $this->assertEqualsCanonicalizing(
+            ['SJ-SAMA', 'SJ-PPN', 'SJ-TOTAL-KOSONG'],
+            $import->shipments()->where('already_in_sheet', true)->pluck('no_sj')->all(),
+        );
+        $this->assertEqualsCanonicalizing(
+            ['SJ-TOTAL-BEDA', 'SJ-CABANG-LAIN', 'SJ-BU-LAIN', 'SJ-BARU'],
+            $import->shipments()->where('is_synced', false)->pluck('no_sj')->all(),
+        );
 
         $import->refresh();
-        $this->assertSame(3, $import->total_new);
+        $this->assertSame(7, $import->total_new);
         $this->assertSame(0, $import->total_updated);
-        $this->assertSame(3, $import->total_skipped);
+        $this->assertSame(0, $import->total_skipped);
+        $this->assertSame(3, $import->total_synced);
+    }
+
+    #[DataProvider('spreadsheetArrivalOrders')]
+    public function test_csa_amount_and_proof_survive_both_import_orders_and_spreadsheet_replacement(bool $sheetFirst, ?int $sheetAmount): void
+    {
+        Storage::fake('local');
+        $number = '2610000175';
+        $dealer = 'SURYA PETALING';
+        $order = TrackingOrder::create([
+            'no_sj' => $number, 'nama_dealer' => $dealer, 'jumlah_value_nota' => 1110000,
+            'nama_penerima' => 'Rina', 'tanggal_pengiriman' => '2026-09-03',
+        ]);
+        $importSheet = function (array $rows): void {
+            $file = $this->spreadsheet(['CIREBON' => [DataPengirimanExporter::HEADERS, ...$rows]]);
+            Storage::disk('local')->put('update.xlsx', (string) file_get_contents($file));
+            unlink($file);
+            (new ImportShipmentSpreadsheetJob('update.xlsx', 'Update.xlsx', true, null))->handle(app(ShipmentSpreadsheetImporter::class));
+        };
+        $sheetRows = [$this->sheetRow(['B' => '02/09/2026', 'C' => 'PT. MEDIA SELULLER INDONESIA', 'E' => $dealer, 'I' => $number, 'J' => $sheetAmount])];
+        if ($sheetFirst) {
+            $importSheet($sheetRows);
+        }
+
+        $report = $this->import();
+        $this->fakeParser([$this->parsedItem($number, ['tujuan_dealer' => $dealer])]);
+        (new ProcessCsaImportJob($report))->handle(app(CsaExcelParserService::class));
+
+        if (! $sheetFirst) {
+            $importSheet($sheetRows);
+        }
+
+        $sale = $report->shipments()->sole();
+        $this->assertSame('1000000.00', $sale->total_nominal_sj);
+        $this->assertSame($order->id, $sale->tracking_order_id);
+        $this->assertSame(2, $order->linkedShipments()->count());
+
+        $importSheet([]);
+
+        $this->assertSame($sale->id, $order->linkedShipments()->sole()->id);
+        $this->assertSame(CsaShipment::STATUS_RECEIVED, $sale->refresh()->status_pengiriman);
+        $this->assertSame(TrackingOrder::MATCH_MATCHED, $order->currentMatchStatus());
+    }
+
+    /** @return array<string, array{bool, ?int}> */
+    public static function spreadsheetArrivalOrders(): array
+    {
+        return [
+            'empty amount before CSA' => [true, null],
+            'empty amount after CSA' => [false, null],
+            'tax-inclusive amount before CSA' => [true, 1110000],
+            'tax-inclusive amount after CSA' => [false, 1110000],
+        ];
     }
 
     public function test_rows_added_by_the_latest_upload_are_marked_as_newest(): void
@@ -174,7 +252,7 @@ class DataPengirimanTest extends TestCase
         // Data hasil import spreadsheet jadi pembanding, jadi SJ dari upload CSA berikutnya langsung merah
         $this->assertTrue(DataPengirimanTable::isNewest(CsaShipment::where('no_sj', 'SJ-BARU')->firstOrFail()));
         $this->assertFalse(DataPengirimanTable::isNewest($imported->fresh()));
-        $this->assertSame(1, CsaShipment::where('no_sj', 'SJ-SHEET')->count());
+        $this->assertTrue($import->shipments()->where('no_sj', 'SJ-SHEET')->sole()->already_in_sheet);
     }
 
     public function test_first_upload_into_an_empty_table_is_not_marked_as_newest(): void
@@ -539,6 +617,37 @@ class DataPengirimanTest extends TestCase
         @unlink($path);
 
         $this->assertSame(2, CsaShipment::where('no_sj', 'SJ-BARU')->count());
+    }
+
+    public function test_reimporting_keeps_rows_linked_by_an_admin_when_their_content_is_unchanged(): void
+    {
+        $path = $this->spreadsheet(['CIREBON' => [
+            DataPengirimanExporter::HEADERS,
+            $this->sheetRow(['E' => 'TOKO TETAP', 'I' => 'SJ-TETAP']),
+            $this->sheetRow(['E' => 'TOKO UBAH', 'I' => 'SJ-UBAH']),
+        ]]);
+        app(ShipmentSpreadsheetImporter::class)->import($path);
+
+        $order = TrackingOrder::withoutEvents(fn (): TrackingOrder => TrackingOrder::create(['no_sj' => 'SJ-TETAP', 'nama_dealer' => 'Toko Tetap']));
+        $changedOrder = TrackingOrder::withoutEvents(fn (): TrackingOrder => TrackingOrder::create(['no_sj' => 'SJ-UBAH', 'nama_dealer' => 'Toko Ubah']));
+        $sync = app(TrackingOrderShipmentSyncService::class);
+        $sync->link($order, CsaShipment::where('no_sj', 'SJ-TETAP')->get());
+        $sync->link($changedOrder, CsaShipment::where('no_sj', 'SJ-UBAH')->get());
+
+        // Upload berikutnya: baris SJ-TETAP sama persis, dealer baris SJ-UBAH diganti
+        $next = $this->spreadsheet(['CIREBON' => [
+            DataPengirimanExporter::HEADERS,
+            $this->sheetRow(['E' => 'TOKO TETAP', 'I' => 'SJ-TETAP']),
+            $this->sheetRow(['E' => 'TOKO LAIN', 'I' => 'SJ-UBAH']),
+        ]]);
+        app(ShipmentSpreadsheetImporter::class)->import($next);
+        @unlink($path);
+        @unlink($next);
+
+        $kept = CsaShipment::where('no_sj', 'SJ-TETAP')->sole();
+        $this->assertSame($order->id, $kept->tracking_order_id);
+        $this->assertSame(CsaShipment::LINK_ADMIN, $kept->link_source);
+        $this->assertNull(CsaShipment::where('no_sj', 'SJ-UBAH')->sole()->tracking_order_id);
     }
 
     public function test_import_spreadsheet_action_runs_in_the_background_for_central_admins(): void
@@ -958,5 +1067,26 @@ class DataPengirimanTest extends TestCase
             ->filterTable('tujuan_dealer', 'CV. ATLANTIS JAYA PRATAMA')
             ->assertCanSeeTableRecords([$atlantis])
             ->assertCanNotSeeTableRecords([$other]);
+    }
+
+    public function test_depot_workbook_keeps_rows_with_same_sj_number_in_different_badan_usaha_separate(): void
+    {
+        $path = $this->spreadsheet([
+            'CIREBON' => [
+                DataPengirimanExporter::HEADERS,
+                $this->sheetRow(['B' => '20/10/2026', 'C' => 'PT. MEDIA SELULAR INDONESIA', 'D' => 'CIREBON', 'E' => 'LEVI CELL', 'I' => '2610009100', 'J' => 8175000, 'L' => 2]),
+                $this->sheetRow(['B' => '20/10/2026', 'C' => 'CV. TOP SELULAR', 'D' => 'CIREBON', 'E' => 'PULSA PERSADA', 'I' => '2610009100', 'J' => 4027000, 'L' => 1]),
+            ],
+        ]);
+
+        $result = app(CsaExcelParserService::class)->parseAndAggregate($path);
+        @unlink($path);
+
+        $this->assertSame(2, $result['total_shipments']);
+        $byIssuer = collect($result['shipments'])->keyBy('badan_usaha');
+        $this->assertSame(8175000.0, (float) $byIssuer['PT. MEDIA SELULAR INDONESIA']['total_nominal_sj']);
+        $this->assertSame('LEVI CELL', $byIssuer['PT. MEDIA SELULAR INDONESIA']['tujuan_dealer']);
+        $this->assertSame(4027000.0, (float) $byIssuer['CV. TOP SELULAR']['total_nominal_sj']);
+        $this->assertSame('PULSA PERSADA', $byIssuer['CV. TOP SELULAR']['tujuan_dealer']);
     }
 }

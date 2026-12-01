@@ -1362,8 +1362,8 @@ class FreightReconciliationService
             $rows = CsaShipment::query()
                 ->whereIn('no_resi_awb', $chunk)
                 ->get([
-                    'id', 'no_resi_awb', 'no_sj', 'badan_usaha', 'reff_note', 'brand',
-                    'total_nominal_sj', 'berat', 'qty_koli', 'nama_ekspedisi', 'target_sheet', 'nama_gudang',
+                    'id', 'source', 'badan_usaha_id', 'no_resi_awb', 'no_sj', 'badan_usaha', 'reff_note', 'brand',
+                    'tujuan_dealer', 'tanggal_kirim', 'total_nominal_sj', 'berat', 'qty_koli', 'nama_ekspedisi', 'target_sheet', 'nama_gudang',
                 ]);
 
             foreach ($rows as $row) {
@@ -1404,8 +1404,8 @@ class FreightReconciliationService
             $rows = CsaShipment::query()
                 ->whereIn('no_sj', $chunk)
                 ->get([
-                    'id', 'no_resi_awb', 'no_sj', 'badan_usaha', 'reff_note', 'brand',
-                    'total_nominal_sj', 'berat', 'qty_koli', 'nama_ekspedisi', 'target_sheet', 'nama_gudang',
+                    'id', 'source', 'badan_usaha_id', 'no_resi_awb', 'no_sj', 'badan_usaha', 'reff_note', 'brand',
+                    'tujuan_dealer', 'tanggal_kirim', 'total_nominal_sj', 'berat', 'qty_koli', 'nama_ekspedisi', 'target_sheet', 'nama_gudang',
                 ]);
 
             foreach ($rows as $row) {
@@ -1466,7 +1466,7 @@ class FreightReconciliationService
         }
 
         return $query->get([
-            'id', 'no_resi_awb', 'no_sj', 'badan_usaha', 'reff_note', 'brand',
+            'id', 'source', 'badan_usaha_id', 'no_resi_awb', 'no_sj', 'badan_usaha', 'reff_note', 'brand',
             'tujuan_dealer', 'nama_kota', 'tanggal_kirim', 'total_nominal_sj',
             'berat', 'qty_koli', 'nama_ekspedisi', 'target_sheet', 'nama_gudang',
         ]);
@@ -1675,7 +1675,7 @@ class FreightReconciliationService
                 if ($contextual !== []) {
                     $candidates = $contextual;
                     $matchedBy = 'sj';
-                } elseif (! $hasContextClues && count($sjCandidates) === 1) {
+                } elseif (! $hasContextClues && count($this->deduplicateShipments($sjCandidates)) === 1) {
                     $candidates = $sjCandidates;
                     $matchedBy = 'sj';
                 }
@@ -1717,7 +1717,7 @@ class FreightReconciliationService
                 $sjs[] = $sjVal;
             }
 
-            $bu = trim((string) $shipment->badan_usaha);
+            $bu = $this->badanUsahaResolver()->canonicalName($shipment->badan_usaha);
             if ($bu !== '') {
                 $badanUsaha[] = $bu;
             }
@@ -1763,8 +1763,45 @@ class FreightReconciliationService
     protected function deduplicateShipments(array $shipments): array
     {
         $unique = [];
+        $sales = collect($shipments)->where('source', CsaShipment::SOURCE_CSA)->groupBy('no_sj');
+        $copies = [];
+        foreach ($shipments as $row) {
+            if ($row->source !== CsaShipment::SOURCE_SPREADSHEET) {
+                continue;
+            }
+            $matches = $sales->get($row->no_sj, collect())->filter(fn (CsaShipment $sale): bool => TrackingOrderShipmentSyncService::isSpreadsheetCopy($sale, $row));
+            if ($matches->count() === 1) {
+                $copies[$matches->first()->id][] = $row;
+            }
+        }
+
+        $skip = [];
+        $combined = [];
+        foreach ($copies as $saleId => $rows) {
+            if (count($rows) === 1) {
+                $skip[$rows[0]->id] = true;
+                $combined[$saleId] = $rows[0];
+            }
+        }
 
         foreach ($shipments as $s) {
+            if (isset($skip[$s->id])) {
+                continue;
+            }
+            if (isset($combined[$s->id])) {
+                $sheet = $combined[$s->id];
+                // Untuk perhitungan invoice saja: nominal resmi CSA dan data operasional dari sheet.
+                $s = clone $s;
+                foreach (['no_resi_awb', 'nama_ekspedisi', 'reff_note', 'brand'] as $column) {
+                    if (blank($s->{$column})) {
+                        $s->{$column} = $sheet->{$column};
+                    }
+                }
+                if ((float) $s->berat === 0.0) {
+                    $s->berat = $sheet->berat;
+                }
+            }
+
             $fingerprint = implode('|', [
                 $this->upper($s->no_sj),
                 $this->upper($s->badan_usaha),
@@ -1789,9 +1826,7 @@ class FreightReconciliationService
             return true;
         }
 
-        $invBu = $this->normalizeAlnum((string) ($item['invoice_badan_usaha'] ?? ''));
-        $shipBu = $this->normalizeAlnum((string) $shipment->badan_usaha);
-        if ($invBu !== '' && $shipBu !== '' && (str_contains($shipBu, $invBu) || str_contains($invBu, $shipBu))) {
+        if ($this->sameBadanUsaha((string) ($item['invoice_badan_usaha'] ?? ''), (string) $shipment->badan_usaha)) {
             return true;
         }
 
@@ -1879,6 +1914,30 @@ class FreightReconciliationService
     protected function isValidIdentifier(string $value): bool
     {
         return ! in_array($this->upper($value), self::PLACEHOLDER_IDENTIFIERS, true);
+    }
+
+    /**
+     * Badan usaha di invoice dan di Data Pengiriman sama. Ejaan yang dikenal master dibandingkan lewat ID master
+     * ("CV TOP SELLULAR" = "CV. TOP SELULAR"); yang belum dikenal tetap dibandingkan sebagai potongan teks.
+     */
+    private function sameBadanUsaha(string $invoiceBadanUsaha, string $shipmentBadanUsaha): bool
+    {
+        $invoiceId = $this->badanUsahaResolver()->resolveId($invoiceBadanUsaha);
+        $shipmentId = $this->badanUsahaResolver()->resolveId($shipmentBadanUsaha);
+
+        if ($invoiceId !== null && $shipmentId !== null) {
+            return $invoiceId === $shipmentId;
+        }
+
+        $invBu = $this->normalizeAlnum($invoiceBadanUsaha);
+        $shipBu = $this->normalizeAlnum($shipmentBadanUsaha);
+
+        return $invBu !== '' && $shipBu !== '' && (str_contains($shipBu, $invBu) || str_contains($invBu, $shipBu));
+    }
+
+    private function badanUsahaResolver(): BadanUsahaResolver
+    {
+        return app(BadanUsahaResolver::class);
     }
 
     private function normalizeAlnum(string $value): string

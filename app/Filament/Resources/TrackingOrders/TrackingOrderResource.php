@@ -6,6 +6,7 @@ use App\Filament\Resources\TrackingOrders\Pages\CreateTrackingOrder;
 use App\Filament\Resources\TrackingOrders\Pages\EditTrackingOrder;
 use App\Filament\Resources\TrackingOrders\Pages\ListTrackingOrders;
 use App\Filament\Resources\TrackingOrders\Pages\ViewTrackingOrder;
+use App\Filament\Resources\TrackingOrders\RelationManagers\RevisionsRelationManager;
 use App\Filament\Resources\TrackingOrders\Schemas\TrackingOrderForm;
 use App\Filament\Resources\TrackingOrders\Tables\TrackingOrdersTable;
 use App\Models\TrackingOrder;
@@ -46,7 +47,7 @@ class TrackingOrderResource extends Resource
     public static function getRelations(): array
     {
         return [
-            //
+            RevisionsRelationManager::class,
         ];
     }
 

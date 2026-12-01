@@ -8,6 +8,7 @@ use App\Jobs\ProcessCsaImportJob;
 use App\Models\CsaImport;
 use App\Models\CsaImportItem;
 use App\Models\User;
+use App\Models\WarehouseMapping;
 use App\Services\CsaExcelParserService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
@@ -63,6 +64,55 @@ class CsaSalesItemsTest extends TestCase
         $this->assertSame('TECNO - DATA CABLE - TCD-CC02 1M - N - WHITE', $cable->model);
     }
 
+    public function test_scheduled_export_without_gudang_and_family_columns_is_imported_by_warehouse_code(): void
+    {
+        WarehouseMapping::create(['csa_code' => 'WMONL', 'csa_name' => 'GUDANG ONLINE PIK', 'target_sheet' => 'JAKARTA PIK', 'is_active' => true]);
+
+        $path = sys_get_temp_dir().DIRECTORY_SEPARATOR.uniqid('buku_penjualan_xschrun_').'.xlsx';
+        $writer = new Writer;
+        $writer->openToFile($path);
+
+        foreach (['[XSCHRUN] BACKUP', 'LAPORAN BUKU PENJUALAN LANGSUNG', 'PT Media Selular Indonesia', 'Jl. Tuparev', 'Tanggal : 01/11/2026 sd 30/11/2026', 'Gudang  : (semua)', 'KodeItem: (semua)'] as $line) {
+            $writer->addRow(Row::fromValues([$line]));
+        }
+
+        // Tanpa "Gudang" dan "Family": kode gudang ada di "Kode" sebelum "Bank"
+        $writer->addRow(Row::fromValues([
+            'No', 'Tanggal', 'No Trans.', 'Nomor SJ', 'Faktur Pajak', 'Kode', 'Bank', 'NPPKP', 'Kode', 'Alias', 'Customer',
+            'Nomor Resi', 'Ref.Note', 'Kode', 'Sales Person', 'Kode Barang', 'Nama Barang', 'Sort Code', 'Qty', 'Jumlah',
+        ]));
+
+        foreach ([['SJ-1', 'WMONL'], ['SJ-1', 'WMONL'], ['SJ-2', 'GXX']] as $index => [$sj, $kodeGudang]) {
+            $writer->addRow(Row::fromValues([
+                $index + 1, 46328, 'TR-'.$sj, $sj, '', $kodeGudang, '', 'NON PKP', '001.366', 'TOKO --', 'TOKO '.$sj,
+                '', 'T-ONLINE', 'OL-1', 'SALES', 'FG2-01', self::CAMON_GREEN, 'ANDROID', 1, 3000000,
+            ]));
+        }
+
+        $writer->close();
+
+        $import = $this->runImport($path);
+
+        $this->assertSame('completed', $import->status, (string) $import->error_message);
+        $this->assertSame('2026-11-01', $import->period_start->format('Y-m-d'));
+
+        $online = $import->shipments()->where('no_sj', 'SJ-1')->sole();
+        $this->assertSame('WMONL', $online->kode_gudang);
+        $this->assertSame('GUDANG ONLINE PIK', $online->nama_gudang);
+        $this->assertSame('JAKARTA PIK', $online->target_sheet);
+        $this->assertSame('TOKO SJ-1', $online->tujuan_dealer);
+        $this->assertSame('TECNO', $online->brand);
+        $this->assertSame(2, $online->qty_unit);
+
+        // Kode gudang yang belum dikenal master tetap masuk, ke tab bernama kodenya
+        $this->assertSame('GXX', $import->shipments()->where('no_sj', 'SJ-2')->sole()->target_sheet);
+
+        $item = $import->items()->where('kode_gudang', 'WMONL')->sole();
+        $this->assertSame('GUDANG ONLINE PIK', $item->nama_gudang);
+        $this->assertSame('TECNO', $item->brand);
+        $this->assertSame(2, $item->qty);
+    }
+
     public function test_processing_the_same_upload_again_replaces_its_item_summary(): void
     {
         $import = $this->runImport($this->salesReport([
@@ -75,31 +125,36 @@ class CsaSalesItemsTest extends TestCase
         $this->assertSame(1, $import->items()->sole()->qty);
     }
 
-    public function test_upload_page_shows_units_sold_per_item_with_accessories_behind_a_filter(): void
+    public function test_upload_page_shows_all_items_by_default_and_filters_by_jenis(): void
     {
         $import = $this->runImport($this->salesReport([
             ['SJ-1', 'GMSMG', 'GUDANG MSIS SEMARANG', 'FG2-01', self::CAMON_GREEN, 'ANDROID', 'TECNO', 1, 3000000],
             ['SJ-1', 'GMSMG', 'GUDANG MSIS SEMARANG', 'AC-01', 'TECNO - DATA CABLE - TCD-CC02 1M - N - WHITE', 'ACCESSORIES', 'ACC', 2, 50000],
             ['SJ-2', 'GMBDG', 'GUDANG MSIS BANDUNG', 'FG2-01', self::CAMON_GREEN, 'ANDROID', 'TECNO', 5, 15000000],
         ]));
+        $bandungUnit = CsaImportItem::where('kode_gudang', 'GMBDG')->where('kode_barang', 'FG2-01')->sole();
         $unit = CsaImportItem::where('kode_gudang', 'GMSMG')->where('kode_barang', 'FG2-01')->sole();
         $cable = CsaImportItem::where('kode_barang', 'AC-01')->sole();
 
         $this->actingAs(User::factory()->create());
 
         $component = Livewire::test(ItemsRelationManager::class, ['ownerRecord' => $import, 'pageClass' => ViewCsaImport::class])
-            ->assertCanSeeTableRecords([$unit])
-            ->assertCanNotSeeTableRecords([$cable])
+            ->assertCanSeeTableRecords([$bandungUnit, $unit, $cable])
             ->assertSee(['SEMARANG', 'TECNO CAMON 50 CN5 8/128', 'NEBULA TITANIUM'])
-            // Total tiap gudang di judul grupnya (kabel di Semarang tidak ikut karena filter HP & tablet)
-            ->assertSee(['GMBDG · 5 unit · Rp 15 jt', 'GMSMG · 1 unit · Rp 3 jt']);
+            // Total tiap gudang di judul grupnya mencakup semua barang saat belum difilter
+            ->assertSee(['GMBDG · 5 unit · Rp 15 jt', 'GMSMG · 3 unit · Rp 3 jt']);
 
         // Gudang yang paling banyak terjual tampil paling atas
-        $this->assertSame(['GMBDG', 'GMSMG'], $component->instance()->getTableRecords()->pluck('kode_gudang')->all());
+        $this->assertSame(['GMBDG', 'GMSMG'], $component->instance()->getTableRecords()->pluck('kode_gudang')->unique()->values()->all());
+
+        $component->filterTable('is_unit', true)
+            ->assertCanSeeTableRecords([$bandungUnit, $unit])
+            ->assertCanNotSeeTableRecords([$cable])
+            ->assertSee('GMSMG · 1 unit · Rp 3 jt');
 
         $component->filterTable('is_unit', false)
             ->assertCanSeeTableRecords([$cable])
-            ->assertCanNotSeeTableRecords([$unit]);
+            ->assertCanNotSeeTableRecords([$bandungUnit, $unit]);
     }
 
     public function test_item_tab_is_hidden_for_transfer_order_uploads(): void

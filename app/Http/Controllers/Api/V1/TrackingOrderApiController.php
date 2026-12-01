@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\CreateTrackingOrderRequest;
 use App\Http\Resources\Api\V1\TrackingOrderResource;
+use App\Models\BadanUsaha;
 use App\Models\TrackingOrder;
 use App\Support\MediaFileName;
 use Dedoc\Scramble\Attributes\Endpoint;
@@ -19,7 +20,7 @@ class TrackingOrderApiController extends Controller
 {
     #[Endpoint(
         title: 'Buat surat jalan baru',
-        description: 'Kurir mencatat SJ sekali jalan di lokasi penerimaan: data nota (no_sj, nama_dealer, alamat_dealer, nominal, tanggal), penerima (nama_penerima, foto_penerima), lokasi (address, latitude, longitude), foto_nota_sj, dan notes. Response `data` adalah TrackingOrderResource.',
+        description: 'Kurir mencatat SJ sekali jalan di lokasi penerimaan: data nota (no_sj, badan_usaha_id opsional dari GET /badan-usaha, nama_dealer, alamat_dealer, nominal, tanggal), penerima (nama_penerima, foto_penerima), lokasi (address, latitude, longitude), foto_nota_sj, dan notes. Response `data` adalah TrackingOrderResource.',
     )]
     public function store(CreateTrackingOrderRequest $request): JsonResponse
     {
@@ -31,7 +32,10 @@ class TrackingOrderApiController extends Controller
 
         $orderData = [
             'user_id' => $request->user()->id,
+            // Ketikan mentah kurir: model menyimpannya di no_sj_input lalu merapikan no_sj
             'no_sj' => trim($validated['no_sj']),
+            'badan_usaha_id' => $validated['badan_usaha_id'] ?? null,
+            'badan_usaha_source' => isset($validated['badan_usaha_id']) ? BadanUsaha::SOURCE_APP : null,
             'nama_dealer' => trim($validated['nama_dealer']),
             'alamat_dealer' => $validated['alamat_dealer'] ?? null,
             'jumlah_value_nota' => $validated['jumlah_value_nota'] ?? 0,
@@ -45,15 +49,17 @@ class TrackingOrderApiController extends Controller
             'notes' => $validated['notes'] ?? null,
         ];
 
+        $fileNoSj = TrackingOrder::normalizeNoSj($orderData['no_sj']);
+
         if ($request->hasFile('foto_nota_sj')) {
-            $orderData['foto_nota_sj'] = MediaFileName::store($request->file('foto_nota_sj'), 'tracking-orders/nota', $orderData['no_sj'], 'nota');
+            $orderData['foto_nota_sj'] = MediaFileName::store($request->file('foto_nota_sj'), 'tracking-orders/nota', $fileNoSj, 'nota');
         }
 
         if ($request->hasFile('foto_penerima')) {
-            $orderData['foto_penerima'] = MediaFileName::store($request->file('foto_penerima'), 'tracking-orders/penerima', $orderData['no_sj'], 'penerima');
+            $orderData['foto_penerima'] = MediaFileName::store($request->file('foto_penerima'), 'tracking-orders/penerima', $fileNoSj, 'penerima');
         }
 
-        $trackingOrder = TrackingOrder::create($orderData);
+        $trackingOrder = TrackingOrder::create($orderData)->load('badanUsaha');
 
         return response()->json([
             'success' => true,
@@ -64,7 +70,7 @@ class TrackingOrderApiController extends Controller
 
     #[Endpoint(
         title: 'Daftar surat jalan',
-        description: 'Mengembalikan halaman TrackingOrderResource milik user yang login (super admin melihat semua). Filter: kurir/nama_pengirim, date/tanggal_pengiriman, search (no_sj, dealer, alamat).',
+        description: 'Mengembalikan halaman TrackingOrderResource milik user yang login (super admin melihat semua). Filter: kurir/nama_pengirim, date/tanggal_pengiriman, search (no_sj termasuk ketikan asli kurir, dealer, alamat).',
     )]
     #[QueryParameter('kurir', 'Filter nama pengirim / kurir.', type: 'string')]
     #[QueryParameter('date', 'Tanggal pengiriman Y-m-d.', type: 'string', format: 'date')]
@@ -90,14 +96,18 @@ class TrackingOrderApiController extends Controller
         if ($request->filled('search')) {
             $search = $request->input('search');
             $query->where(function ($q) use ($search): void {
+                // No SJ disimpan sudah dirapikan: ketikan kurir ("SJ-2610006866") dicari lewat bentuk rapinya dan no_sj_input,
+                // supaya cek kirim ulang di outbox aplikasi tidak membuat SJ dobel
                 $q->where('no_sj', 'LIKE', "%{$search}%")
+                    ->orWhere('no_sj', TrackingOrder::normalizeNoSj($search))
+                    ->orWhere('no_sj_input', 'LIKE', "%{$search}%")
                     ->orWhere('nama_dealer', 'LIKE', "%{$search}%")
                     ->orWhere('address', 'LIKE', "%{$search}%");
             });
         }
 
         $perPage = min((int) $request->input('per_page', 20), 100);
-        $orders = $query->with('depo')->latest('tanggal_pengiriman')->paginate($perPage);
+        $orders = $query->with(['depo', 'badanUsaha'])->latest('tanggal_pengiriman')->paginate($perPage);
 
         return TrackingOrderResource::collection($orders);
     }
@@ -115,13 +125,17 @@ class TrackingOrderApiController extends Controller
 
     #[Endpoint(
         title: 'Cari surat jalan by nomor SJ',
-        description: 'Lookup barcode/QR di SJ milik user yang login. Response `data` TrackingOrderResource, atau 404 jika no_sj tidak ada.',
+        description: 'Lookup barcode/QR di SJ milik user yang login. No SJ hanya unik per badan usaha, jadi kirim badan_usaha_id bila ada. Response `data` TrackingOrderResource, atau 404 jika no_sj tidak ada.',
     )]
+    #[QueryParameter('badan_usaha_id', 'Batasi ke badan usaha tertentu (No SJ yang sama bisa dipakai beberapa badan usaha).', type: 'integer')]
     public function findByNoSj(Request $request, string $noSj): JsonResponse
     {
         $order = TrackingOrder::query()
             ->visibleTo($request->user())
-            ->where('no_sj', trim($noSj))
+            ->with(['depo', 'badanUsaha'])
+            ->where('no_sj', TrackingOrder::normalizeNoSj($noSj))
+            ->when($request->filled('badan_usaha_id'), fn ($query) => $query->where('badan_usaha_id', $request->integer('badan_usaha_id')))
+            ->latest('id')
             ->first();
 
         if (! $order) {
@@ -136,6 +150,21 @@ class TrackingOrderApiController extends Controller
             'success' => true,
             'message' => 'Data Surat Jalan ditemukan.',
             'data' => new TrackingOrderResource($order),
+        ]);
+    }
+
+    #[Endpoint(
+        title: 'Daftar badan usaha',
+        description: 'Mengembalikan array `data` badan usaha aktif ({id, kode, nama}) untuk pilihan badan usaha saat mencatat SJ.',
+    )]
+    public function badanUsaha(): JsonResponse
+    {
+        return response()->json([
+            'success' => true,
+            'data' => BadanUsaha::query()
+                ->where('is_active', true)
+                ->orderBy('nama')
+                ->get(['id', 'kode', 'nama']),
         ]);
     }
 
