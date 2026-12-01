@@ -125,31 +125,36 @@ class CsaSalesItemsTest extends TestCase
         $this->assertSame(1, $import->items()->sole()->qty);
     }
 
-    public function test_upload_page_shows_units_sold_per_item_with_accessories_behind_a_filter(): void
+    public function test_upload_page_shows_all_items_by_default_and_filters_by_jenis(): void
     {
         $import = $this->runImport($this->salesReport([
             ['SJ-1', 'GMSMG', 'GUDANG MSIS SEMARANG', 'FG2-01', self::CAMON_GREEN, 'ANDROID', 'TECNO', 1, 3000000],
             ['SJ-1', 'GMSMG', 'GUDANG MSIS SEMARANG', 'AC-01', 'TECNO - DATA CABLE - TCD-CC02 1M - N - WHITE', 'ACCESSORIES', 'ACC', 2, 50000],
             ['SJ-2', 'GMBDG', 'GUDANG MSIS BANDUNG', 'FG2-01', self::CAMON_GREEN, 'ANDROID', 'TECNO', 5, 15000000],
         ]));
+        $bandungUnit = CsaImportItem::where('kode_gudang', 'GMBDG')->where('kode_barang', 'FG2-01')->sole();
         $unit = CsaImportItem::where('kode_gudang', 'GMSMG')->where('kode_barang', 'FG2-01')->sole();
         $cable = CsaImportItem::where('kode_barang', 'AC-01')->sole();
 
         $this->actingAs(User::factory()->create());
 
         $component = Livewire::test(ItemsRelationManager::class, ['ownerRecord' => $import, 'pageClass' => ViewCsaImport::class])
-            ->assertCanSeeTableRecords([$unit])
-            ->assertCanNotSeeTableRecords([$cable])
+            ->assertCanSeeTableRecords([$bandungUnit, $unit, $cable])
             ->assertSee(['SEMARANG', 'TECNO CAMON 50 CN5 8/128', 'NEBULA TITANIUM'])
-            // Total tiap gudang di judul grupnya (kabel di Semarang tidak ikut karena filter HP & tablet)
-            ->assertSee(['GMBDG · 5 unit · Rp 15 jt', 'GMSMG · 1 unit · Rp 3 jt']);
+            // Total tiap gudang di judul grupnya mencakup semua barang saat belum difilter
+            ->assertSee(['GMBDG · 5 unit · Rp 15 jt', 'GMSMG · 3 unit · Rp 3 jt']);
 
         // Gudang yang paling banyak terjual tampil paling atas
-        $this->assertSame(['GMBDG', 'GMSMG'], $component->instance()->getTableRecords()->pluck('kode_gudang')->all());
+        $this->assertSame(['GMBDG', 'GMSMG'], $component->instance()->getTableRecords()->pluck('kode_gudang')->unique()->values()->all());
+
+        $component->filterTable('is_unit', true)
+            ->assertCanSeeTableRecords([$bandungUnit, $unit])
+            ->assertCanNotSeeTableRecords([$cable])
+            ->assertSee('GMSMG · 1 unit · Rp 3 jt');
 
         $component->filterTable('is_unit', false)
             ->assertCanSeeTableRecords([$cable])
-            ->assertCanNotSeeTableRecords([$unit]);
+            ->assertCanNotSeeTableRecords([$bandungUnit, $unit]);
     }
 
     public function test_item_tab_is_hidden_for_transfer_order_uploads(): void
