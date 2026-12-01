@@ -2,7 +2,13 @@
 
 namespace App\Filament\Resources\TrackingOrders\Tables;
 
+use App\Filament\Resources\TrackingOrders\Actions\DataPengirimanAction;
+use App\Filament\Resources\TrackingOrders\Actions\MatchResolutionActions;
+use App\Filament\Resources\TrackingOrders\Actions\VerifyNotaAction;
 use App\Filament\Resources\TrackingOrders\TrackingOrderResource;
+use App\Models\BadanUsaha;
+use App\Models\TrackingOrder;
+use App\Models\TrackingOrderRevision;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
@@ -20,6 +26,8 @@ class TrackingOrdersTable
     public static function configure(Table $table): Table
     {
         return $table
+            // Status pasangan dengan Data Pengiriman dihitung langsung dari data, tidak disimpan
+            ->modifyQueryUsing(fn (Builder $query): Builder => DataPengirimanAction::modifyTableQuery($query))
             ->columns([
                 TextColumn::make('nama_dealer')
                     ->label('Nama Dealer')
@@ -34,6 +42,20 @@ class TrackingOrdersTable
                     ->sortable()
                     ->copyable()
                     ->weight('bold'),
+
+                TextColumn::make('no_sj_input')
+                    ->label('No SJ Ketikan Kurir')
+                    ->placeholder('-')
+                    ->searchable()
+                    ->toggleable(isToggledHiddenByDefault: true),
+
+                TextColumn::make('match_status')
+                    ->label('Data Pengiriman')
+                    ->badge()
+                    ->formatStateUsing(fn (TrackingOrder $record): string => DataPengirimanAction::tableIndicator($record)['label'])
+                    ->color(fn (TrackingOrder $record): string => DataPengirimanAction::tableIndicator($record)['color'])
+                    ->description(fn (TrackingOrder $record): ?string => DataPengirimanAction::tableIndicator($record)['short'] ?? null)
+                    ->tooltip(fn (TrackingOrder $record): string => DataPengirimanAction::tableIndicator($record)['text']),
 
                 TextColumn::make('alamat_dealer')
                     ->label('Alamat Dealer')
@@ -62,6 +84,25 @@ class TrackingOrdersTable
                     ->color('info')
                     ->searchable()
                     ->placeholder('-'),
+
+                TextColumn::make('badanUsaha.kode')
+                    ->label('Badan Usaha')
+                    ->badge()
+                    ->color(fn (TrackingOrder $record): string => $record->badan_usaha_source === BadanUsaha::SOURCE_CSA_MATCH ? 'gray' : 'primary')
+                    ->tooltip(fn (TrackingOrder $record): ?string => $record->badanUsaha
+                        ? $record->badanUsaha->nama.' ('.(BadanUsaha::SOURCE_LABELS[$record->badan_usaha_source] ?? '-').')'
+                        : null)
+                    ->placeholder('Belum diketahui')
+                    ->sortable(),
+
+                TextColumn::make('nota_verification_status')
+                    ->label('Verifikasi Nota')
+                    ->badge()
+                    ->formatStateUsing(fn (string $state): string => TrackingOrderRevision::STATUS_LABELS[$state] ?? $state)
+                    ->color(fn (string $state): string => TrackingOrderRevision::STATUS_COLORS[$state] ?? 'gray')
+                    ->tooltip(fn (TrackingOrder $record): ?string => $record->nota_verified_at?->translatedFormat('d M Y H:i'))
+                    ->placeholder('Belum')
+                    ->sortable(),
 
                 // Otomatis dari depo akun kurir saat SJ dicatat
                 TextColumn::make('depo.nama')
@@ -104,6 +145,26 @@ class TrackingOrdersTable
                     ->label('Filter Driver / Pengirim')
                     ->options(fn () => TrackingOrderResource::getEloquentQuery()->whereNotNull('nama_pengirim')->where('nama_pengirim', '!=', '')->distinct()->pluck('nama_pengirim', 'nama_pengirim')->toArray()),
 
+                SelectFilter::make('badan_usaha_id')
+                    ->label('Badan Usaha')
+                    ->relationship('badanUsaha', 'nama')
+                    ->searchable()
+                    ->preload(),
+
+                Filter::make('tanpa_badan_usaha')
+                    ->label('Badan usaha belum diketahui')
+                    ->toggle()
+                    ->query(fn (Builder $query): Builder => $query->whereNull('badan_usaha_id')),
+
+                SelectFilter::make('nota_verification_status')
+                    ->label('Hasil Verifikasi Nota')
+                    ->options(['belum' => 'Belum diverifikasi', ...TrackingOrderRevision::STATUS_LABELS])
+                    ->query(fn (Builder $query, array $data): Builder => match ($data['value'] ?? null) {
+                        null, '' => $query,
+                        'belum' => $query->whereNull('nota_verification_status'),
+                        default => $query->where('nota_verification_status', $data['value']),
+                    }),
+
                 SelectFilter::make('depo')
                     ->label('Depo')
                     ->relationship('depo', 'nama')
@@ -129,11 +190,14 @@ class TrackingOrdersTable
                     }),
             ])
             ->recordActions([
+                DataPengirimanAction::make()->iconButton()->tooltip('Data Pengiriman'),
                 ViewAction::make(),
                 EditAction::make(),
+                MatchResolutionActions::make(),
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
+                    VerifyNotaAction::makeBulk(),
                     DeleteBulkAction::make(),
                 ]),
             ]);

@@ -204,6 +204,26 @@ class TrackingOrderApiTest extends TestCase
             ->assertJsonPath('data.0.depo_nama', 'PALEMBANG KOTA');
     }
 
+    public function test_search_finds_an_sj_by_how_the_courier_typed_it(): void
+    {
+        $courier = $this->actAsCourier();
+
+        // Disimpan rapi sebagai 10 digit, ketikan asli tetap di no_sj_input
+        $order = TrackingOrder::create(['user_id' => $courier->id, 'no_sj' => 'SJ-2610006866', 'nama_dealer' => 'Toko A']);
+        $this->assertSame('2610006866', $order->refresh()->no_sj);
+
+        // Cek kirim ulang outbox aplikasi mencari pakai ketikan mentah: harus ketemu supaya tidak dikirim dobel
+        foreach (['SJ-2610006866', 'sj 2610006866', '2610006866', ',2610006866'] as $typed) {
+            $this->getJson('/api/tracking-orders?search='.urlencode($typed))
+                ->assertOk()
+                ->assertJsonCount(1, 'data')
+                ->assertJsonPath('data.0.id', $order->id)
+                ->assertJsonPath('data.0.no_sj', '2610006866');
+        }
+
+        $this->getJson('/api/tracking-orders?search=2610009999')->assertOk()->assertJsonCount(0, 'data');
+    }
+
     public function test_submit_pod_endpoints_are_gone(): void
     {
         $this->actAsCourier();

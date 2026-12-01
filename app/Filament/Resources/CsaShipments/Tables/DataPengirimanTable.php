@@ -2,10 +2,13 @@
 
 namespace App\Filament\Resources\CsaShipments\Tables;
 
+use App\Filament\Resources\CsaShipments\Actions\BuktiTerimaAction;
+use App\Filament\Resources\CsaShipments\Actions\ManageSuratJalanAction;
 use App\Filament\Resources\CsaShipments\Pages\ListCsaShipments;
 use App\Filament\Resources\CsaShipments\Schemas\DataPengirimanForm;
 use App\Models\CsaImport;
 use App\Models\CsaShipment;
+use App\Models\User;
 use App\Support\ShipmentOptions;
 use Filament\Actions\BulkAction;
 use Filament\Actions\BulkActionGroup;
@@ -37,6 +40,8 @@ class DataPengirimanTable
     public static function configure(Table $table): Table
     {
         return $table
+            // Tanda bukti terima dan calon pasangan surat jalan untuk akun yang berwenang di menu Surat Jalan
+            ->modifyQueryUsing(fn (Builder $query): Builder => ManageSuratJalanAction::modifyTableQuery(BuktiTerimaAction::modifyTableQuery($query)))
             ->columns(static::columns())
             ->defaultSort('tanggal_kirim', 'desc')
             ->striped()
@@ -57,6 +62,14 @@ class DataPengirimanTable
                     ->options(fn (): array => static::cabangOptions())
                     ->searchable()
                     ->visible(fn (): bool => blank(auth()->user()?->cabangScope())),
+
+                SelectFilter::make('tujuan_dealer')
+                    ->label('Nama Dealer')
+                    ->placeholder('Semua dealer')
+                    ->searchable()
+                    ->options(fn (): array => static::dealerOptions())
+                    ->getSearchResultsUsing(fn (?string $search): array => static::dealerOptions($search))
+                    ->getOptionLabelUsing(fn ($value): ?string => filled($value) ? (string) $value : null),
 
                 SelectFilter::make('kelengkapan')
                     ->label('Kelengkapan Data')
@@ -142,6 +155,40 @@ class DataPengirimanTable
                     ->label('Sumber Data')
                     ->options(CsaShipment::SOURCE_LABELS),
 
+                SelectFilter::make('pasangan_sj')
+                    ->label('Pasangan Surat Jalan')
+                    ->options([
+                        'perlu_dicek' => 'Perlu dicek (ada SJ belum tertaut)',
+                        'tertaut' => 'Sudah tertaut SJ',
+                        'belum_tertaut' => 'Belum tertaut SJ',
+                    ])
+                    ->visible(fn (): bool => BuktiTerimaAction::canView())
+                    ->query(function (Builder $query, array $data): Builder {
+                        $user = auth()->user();
+                        if (! $user instanceof User) {
+                            return $query;
+                        }
+
+                        return match ($data['value'] ?? null) {
+                            'perlu_dicek' => $query
+                                ->ledger()
+                                ->whereNull('tracking_order_id')
+                                ->whereNotNull('no_sj')
+                                ->where('no_sj', '!=', '')
+                                ->whereHas('ordersWithSameNumber', fn (Builder $orders): Builder => $orders
+                                    ->visibleTo($user)
+                                    ->whereNull('bukan_csa_at')
+                                    ->whereDoesntHave('linkedShipments')),
+                            'tertaut' => $query
+                                ->whereNotNull('tracking_order_id')
+                                ->whereHas('trackingOrder', fn (Builder $orders): Builder => $orders->visibleTo($user)),
+                            'belum_tertaut' => $query
+                                ->ledger()
+                                ->whereNull('tracking_order_id'),
+                            default => $query,
+                        };
+                    }),
+
                 Filter::make('terbaru')
                     ->label('Hanya data terbaru (upload terakhir)')
                     ->toggle()
@@ -154,6 +201,8 @@ class DataPengirimanTable
                     }),
             ])
             ->recordActions([
+                BuktiTerimaAction::make(),
+                ManageSuratJalanAction::make(),
                 EditAction::make()
                     ->label('Lengkapi')
                     ->modalHeading(fn (CsaShipment $record): string => 'Data Pengiriman SJ '.$record->no_sj)
@@ -452,5 +501,42 @@ class DataPengirimanTable
     private static function canEdit(CsaShipment $record): bool
     {
         return (bool) auth()->user()?->can('update', $record);
+    }
+
+    /**
+     * Daftar nama dealer/tujuan teratas (atau sesuai kata kunci) agar filter ribuan dealer tetap ringan.
+     *
+     * @return array<string, string>
+     */
+    public static function dealerOptions(?string $search = null): array
+    {
+        $needle = trim((string) $search);
+        $cabang = auth()->user()?->cabangScope();
+
+        if ($needle === '') {
+            return CsaShipment::cached(
+                'dealer_top_options:'.md5((string) $cabang),
+                fn (): array => CsaShipment::query()
+                    ->visibleTo(auth()->user())
+                    ->whereNotNull('tujuan_dealer')
+                    ->where('tujuan_dealer', '!=', '')
+                    ->distinct()
+                    ->orderBy('tujuan_dealer')
+                    ->limit(50)
+                    ->pluck('tujuan_dealer', 'tujuan_dealer')
+                    ->all(),
+            );
+        }
+
+        return CsaShipment::query()
+            ->visibleTo(auth()->user())
+            ->whereNotNull('tujuan_dealer')
+            ->where('tujuan_dealer', '!=', '')
+            ->where('tujuan_dealer', 'like', '%'.$needle.'%')
+            ->distinct()
+            ->orderBy('tujuan_dealer')
+            ->limit(50)
+            ->pluck('tujuan_dealer', 'tujuan_dealer')
+            ->all();
     }
 }

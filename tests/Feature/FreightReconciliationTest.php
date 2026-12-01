@@ -266,7 +266,7 @@ class FreightReconciliationTest extends TestCase
             ->fillForm([
                 'expedition_id' => $this->expedition->id,
                 // Pilihan kota asal diambil dari Tarif Kontrak ekspedisi itu (seeder J&T: CIREBON & BANDUNG)
-                'origin_city' => 'CIREBON',
+                'origin_city' => ['CIREBON'],
                 'invoice_file' => UploadedFile::fake()->create('PT. Satu Media Indonesia September 2026 - 21 Express.xlsx', 50, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
             ])
             ->call('create')
@@ -345,7 +345,7 @@ class FreightReconciliationTest extends TestCase
         ]);
 
         Livewire::test(ListFreightInvoices::class)
-            ->callAction(TestAction::make('reAudit')->table($invoice), data: ['origin_city' => 'BANDUNG'])
+            ->callAction(TestAction::make('reAudit')->table($invoice), data: ['origin_city' => ['BANDUNG']])
             ->assertHasNoFormErrors()
             ->assertNotified('Audit Ulang Dimulai');
 
@@ -530,6 +530,31 @@ class FreightReconciliationTest extends TestCase
         } finally {
             @unlink($path);
         }
+    }
+
+    public function test_invoice_counts_a_sale_and_its_tax_inclusive_sheet_copy_once(): void
+    {
+        $data = [
+            'kode_gudang' => 'GMCRB', 'target_sheet' => 'CIREBON', 'no_sj' => '2610000407',
+            'no_resi_awb' => '1364514633', 'badan_usaha' => 'CV. TOP SELULAR',
+            'tujuan_dealer' => 'ABADI JAYA', 'tanggal_kirim' => '2026-10-11',
+        ];
+        CsaShipment::create([...$data, 'source' => CsaShipment::SOURCE_SPREADSHEET, 'total_nominal_sj' => 1110000, 'berat' => 2]);
+        $sale = CsaShipment::create([...$data, 'source' => CsaShipment::SOURCE_CSA, 'total_nominal_sj' => 1000000]);
+        $invoice = FreightInvoice::create([
+            'expedition_id' => $this->expedition->id, 'invoice_number' => 'INV-SJ-0407',
+            'invoice_date' => now(), 'origin_city' => 'CIREBON', 'status' => 'processing',
+        ]);
+
+        $result = app(FreightReconciliationService::class)->reconcile($invoice, [[
+            'no_resi_awb' => '1364514633', 'destination_city' => 'INDRAMAYU',
+            'service_type' => 'EZ', 'billed_weight' => 2, 'billed_rate' => 8000, 'billed_total' => 16000,
+        ]]);
+
+        $item = $result->items->sole();
+        $this->assertSame($sale->id, $item->csa_shipment_id);
+        $this->assertSame(1000000.0, (float) $item->shipment_nominal_sj);
+        $this->assertSame(2.0, (float) $item->shipment_weight);
     }
 
     public function test_reconciliation_enriches_items_from_data_pengiriman_by_resi_and_checks_warehouse_weight(): void
@@ -1157,6 +1182,298 @@ class FreightReconciliationTest extends TestCase
         } finally {
             @unlink($csvPath);
         }
+    }
+
+    public function test_id_express_invoice_template_parses_after_discount_total_and_skips_summary_and_void_rows(): void
+    {
+        $idExpress = Expedition::create(['name' => 'ID EXPRES', 'code' => 'IDX', 'is_active' => true]);
+
+        ExpeditionRateCard::create([
+            'expedition_id' => $idExpress->id,
+            'origin_depo' => 'PALEMBANG',
+            'destination_city' => 'PAGAR ALAM SELATAN',
+            'destination_district' => 'PAGAR ALAM SELATAN',
+            'service_type' => 'DARAT',
+            'pricing_type' => ExpeditionRateCard::PRICING_PER_KG,
+            'rate_per_kg' => 15750,
+            'min_kg' => 5,
+            'is_active' => true,
+        ]);
+
+        $csvPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.uniqid('id_express_').'.csv';
+        file_put_contents($csvPath, implode("\n", [
+            'PT. iDexpress Logistik Indonesia',
+            'Laporan Rekon Periode 01-31 Oktober 2026 (POD REGULER)',
+            '',
+            'Waybill No.,Order No.,Waybill Source,Seller Name,Shipping Time,Void Status,Item Name,Item Description,Sender,Sender Handphone,Origin Branch,Origin City,Origin Province,Recipient,Recipient Address,Destination District,Destination City,Destination Province,Real Express Type,Payment Type,Actual Weight,Calculated Weight,Standard Shipping Fee,Insurance Fee,Total Shipping Fee,COD Amount,COD Fee - Rate (%),Shipping Fee - Disc. Rate (%),Shipping Fee - After Disc.,DPP Shipping Invoice,Shipping Invoice (incl. PPn),COD Invoice (incl. PPn),Reffnote,Badan Usaha,Nomor SJ,Total Nominal SJ,Brand,Biaya Per Kg',
+            'IDV9002799063988,VIPN1,VIP Customer Portal,PTMEDIASELULLARHQPC,2026-10-08 09:00:00,Not Void,barang,,PT.MSI - Depo Palembang,0857,TH ILIR BARAT I,PALEMBANG,SUMATERA SELATAN,Syifana Cell,Jl Lettu Hamid,PAGAR ALAM SELATAN,PAGAR ALAM,SUMATERA SELATAN,iDtruck,Bulanan,7,7,24500,0,24500,0,2,10,22050,22050,22050,0,DEPO PLG,MSI,SJ-IDX-01,1500000,RAPA,',
+            'IDV9002193193084,VIPN2,VIP Customer Portal,PTMEDIASELULLARHQPC,2026-10-08 10:00:00,Not Void,barang,,PT.MSI - Depo Palembang,0857,TH ILIR BARAT I,PALEMBANG,SUMATERA SELATAN,Syifana Cell,Jl Lettu Hamid,PAGAR ALAM SELATAN,PAGAR ALAM,SUMATERA SELATAN,STD,Bulanan,2,2,30200,0,30200,100000,2,30,21140,21140,21140,2220,DEPO PLG,,SJ-IDX-02,800000,RAPA,',
+            'IDV9009999999999,VIPN3,VIP Customer Portal,PTMEDIASELULLARHQPC,2026-10-09 10:00:00,Void,barang,,PT.MSI - Depo Palembang,0857,TH ILIR BARAT I,PALEMBANG,SUMATERA SELATAN,Batal Cell,Jl Batal,PAGAR ALAM SELATAN,PAGAR ALAM,SUMATERA SELATAN,iDtruck,Bulanan,5,5,17500,0,17500,0,0,10,15750,15750,15750,0,,,,,',
+            'Summary Amount,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,',
+            'COD Billing,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,',
+            'COD Invoice (Incl. Ppn),14443.32,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,',
+            'Shipping Invoice (Incl. Ppn),43190,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,',
+        ]));
+
+        try {
+            $service = new FreightReconciliationService;
+            $parsed = $service->parseInvoiceFile($csvPath);
+
+            $this->assertCount(2, $parsed);
+            $this->assertSame('IDV9002799063988', $parsed[0]['no_resi_awb']);
+            $this->assertSame('PALEMBANG', $parsed[0]['origin_depo']);
+            $this->assertSame('PAGAR ALAM SELATAN', $parsed[0]['destination_district']);
+            $this->assertSame('PAGAR ALAM', $parsed[0]['destination_city']);
+            $this->assertSame('iDtruck', $parsed[0]['service_type']);
+            $this->assertSame('2026-10-08', $parsed[0]['shipment_date']);
+            $this->assertSame('SYIFANA CELL', $parsed[0]['recipient_name']);
+            $this->assertSame('MSI', $parsed[0]['invoice_badan_usaha']);
+            $this->assertEquals(22050.0, $parsed[0]['billed_total']);
+            $this->assertEquals(0.0, $parsed[0]['billed_rate']);
+
+            // Baris kedua tanpa Badan Usaha -> fallback ke Sender
+            $this->assertSame('PT.MSI - Depo Palembang', $parsed[1]['invoice_badan_usaha']);
+            $this->assertEquals(21140.0, $parsed[1]['billed_total']);
+
+            $invoice = FreightInvoice::create([
+                'expedition_id' => $idExpress->id,
+                'invoice_number' => 'INV-IDX-OCT-2026',
+                'invoice_date' => '2026-10-31',
+                'origin_city' => 'PALEMBANG',
+                'status' => 'processing',
+            ]);
+
+            $result = $service->reconcile($invoice, $parsed);
+
+            $this->assertSame(2, $result->total_items_count);
+            $this->assertSame(2, $result->matched_count);
+            $this->assertSame(0, $result->discrepancy_count);
+            $this->assertEquals(43190.0, (float) $result->total_billed_amount);
+            $this->assertEquals(43190.0, (float) $result->total_approved_amount);
+            $this->assertSame('PAGAR ALAM SELATAN, PAGAR ALAM', $result->items->first()->destination_city);
+        } finally {
+            @unlink($csvPath);
+        }
+    }
+
+    public function test_jnt_cargo_fasttrack_template_reconciles_flat_and_per_kg_tiers_and_handles_revision_sheets(): void
+    {
+        $jntCargo = Expedition::create(['name' => 'J&T CARGO', 'code' => 'JNTCARGO', 'is_active' => true]);
+
+        // Dual LTL tier: flat 0–10 KG dan per_kg 10+ KG
+        foreach ([
+            ['JAKARTA BARAT', 'KAB BULUKUMBA', ExpeditionRateCard::PRICING_FLAT, 0, 180000],
+            ['JAKARTA BARAT', 'KAB BULUKUMBA', ExpeditionRateCard::PRICING_PER_KG, 10, 9000],
+            ['JAKARTA BARAT', 'KAB BOLAANG MONGONDOW', ExpeditionRateCard::PRICING_FLAT, 0, 270000],
+            ['JAKARTA BARAT', 'KAB BOLAANG MONGONDOW', ExpeditionRateCard::PRICING_PER_KG, 10, 13500],
+            ['JAKARTA BARAT', 'KOTA TARAKAN', ExpeditionRateCard::PRICING_FLAT, 0, 319200],
+            ['JAKARTA BARAT', 'KOTA TARAKAN', ExpeditionRateCard::PRICING_PER_KG, 10, 15960],
+            ['JAKARTA UTARA', 'KAB BANGGAI', ExpeditionRateCard::PRICING_FLAT, 0, 375000],
+            ['JAKARTA UTARA', 'KAB BANGGAI', ExpeditionRateCard::PRICING_PER_KG, 10, 18750],
+        ] as [$origin, $dest, $pricingType, $minKg, $rate]) {
+            ExpeditionRateCard::create([
+                'expedition_id' => $jntCargo->id,
+                'origin_depo' => $origin,
+                'destination_city' => $dest,
+                'service_type' => 'DARAT',
+                'pricing_type' => $pricingType,
+                'min_kg' => $minKg,
+                'rate_per_kg' => $rate,
+                'is_active' => true,
+            ]);
+        }
+
+        $csvPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.uniqid('jnt_cargo_').'.csv';
+        file_put_contents($csvPath, implode("\n", [
+            ',,,,,,,,,,,,,,,,,,,,,0.002',
+            ',,,,,,,,,,,,,,,,,,,,,16283.32',
+            'Waybill Number,Customer Name,Customer Code,Sending time,Receipt Time,Shipping Finance Center,Sending outlets,Origin,Destination outlet,Destination,Total Quantity,Package billable weight,Price per KG,Other fee,Protection fee,Waybill freight,Total freight,Insured amount,Recipient company,Recipient Name,Recipient Detail Address,Product Type,Reffnote,Badan Usaha,Nomor SJ,Ammount,Brand,Cek Asuransi',
+            '201809070195,PT SATU MEDIA INDONESIA,J006,2026-10-06 16:14:40,2026-10-20 16:36:13,DKI Jakarta,JKT174A,Jakarta Barat,KTM003A,Kab Bolaang Mongondow,4,14,13500,0,16283.32,189000,205283,8141660,AH CORP,AH PHONE,Jl Raya,FastTrack,AGENT,SMI,2610001602,8141660,RAPA,OK',
+            '201819917600,PT SATU MEDIA INDONESIA,J006,2026-10-12 18:26:36,2026-10-19 10:42:19,DKI Jakarta,JKT247A,Jakarta Barat,BXW001A,Kab Bulukumba,1,4,180000,0,7896,180000,187896,3948000,ALMECCA,ALMECCA GADGET,Jl Raya,FastTrack,AGENT,SMI,2610001036,3948000,RAPA,OK',
+            '201819917699,PT SATU MEDIA INDONESIA,J006,2026-10-13 18:26:36,2026-10-19 10:42:19,DKI Jakarta,JKT247A,Jakarta Barat,BXW001A,Kab Bulukumba,1,4,200000,0,5000,200000,205000,2500000,OVER,OVER CELL,Jl Raya,FastTrack,AGENT,SMI,2610001099,2500000,RAPA,OK',
+            '201849765798,PT SATU MEDIA INDONESIA,J006,2026-10-28 15:52:40,,DKI Jakarta,JKT174A,Jakarta Barat,TRK002A,Kota Tarakan,4,77,15640.5,0,89910.8,1204318.5,1294229,44955400,VARIA,VARIA CELL,Jl Raya,FastTrack,AGENT,SMI,2610002274,2313520,RAPA,OK',
+            ',,,,,,,,,,,,,,,TOTAL FREIGHT,1892408,,,,,,,,,,,',
+            ',,,,,,,,,,,,,,,PPN 1.1%,20816,,,,,,,,,,,',
+            ',,,,,,,,,,,,,,,Stamp Fee,0,,,,,,,,,,,',
+            ',,,,,,,,,,,,,,,Invoice Amount,1913224,,,,,,,,,,,',
+            ',,,,,,,,,,,,,,,DIFFERENT,5000,,,,,,,,,,,',
+        ]));
+
+        $xlsxPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.uniqid('jnt_rev_').'.xlsx';
+        $writer = new Writer;
+        $writer->openToFile($xlsxPath);
+        $writer->getCurrentSheet()->setName('ALL');
+        $writer->addRow(Row::fromValues(['Waybill Number', 'Customer Name', 'Origin', 'Destination outlet', 'Destination', 'Package billable weight', 'Price per KG', 'Protection fee', 'Total freight', 'Product Type']));
+        $writer->addRow(Row::fromValues(['201767834281', 'PT SATU MEDIA INDONESIA', 'Jakarta Utara', 'PLW022A', 'Kab Banggai', 82, 22050, 80477.5, 1888578, 'FastTrack']));
+        $writer->addRow(Row::fromValues(['', '', '', '', '', '', '', '', 'TOTAL FREIGHT', 1888578]));
+
+        $revSheet = $writer->addNewSheetAndMakeItCurrent();
+        $revSheet->setName('RV12112026');
+        $writer->addRow(Row::fromValues(['Waybill Number', 'Customer Name', 'Origin', 'Destination outlet', 'Destination', 'Package billable weight', 'Price per KG', 'Protection fee', 'Total freight', 'Product Type']));
+        $writer->addRow(Row::fromValues(['201767834281', 'PT SATU MEDIA INDONESIA', 'Jakarta Utara', 'PLW022A', 'Kab Banggai', 82, 18375, 80477.5, 1587227.5, 'FastTrack']));
+
+        $notesSheet = $writer->addNewSheetAndMakeItCurrent();
+        $notesSheet->setName('Sheet1');
+        $writer->addRow(Row::fromValues(['Resi', 'Tujuan', 'Berat', 'Harga/kg di rekapan', 'Harga/kg di pricelist']));
+        $writer->addRow(Row::fromValues(['201767834281', 'Kab Banggai', 82, 18375, 18750]));
+        $writer->close();
+
+        try {
+            $service = new FreightReconciliationService;
+            $parsed = $service->parseInvoiceFile($csvPath);
+
+            $this->assertCount(4, $parsed);
+            $this->assertSame('Kab Bolaang Mongondow', $parsed[0]['destination_city']);
+            $this->assertEquals(13500.0, $parsed[0]['billed_rate']);
+            $this->assertEquals(16283.32, $parsed[0]['billed_insurance']);
+            $this->assertEquals(205283.0, $parsed[0]['billed_total']);
+            $this->assertSame('SMI', $parsed[0]['invoice_badan_usaha']);
+            $this->assertSame('AH PHONE', $parsed[0]['recipient_name']);
+
+            $invoice = FreightInvoice::create([
+                'expedition_id' => $jntCargo->id,
+                'invoice_number' => 'INV-JNT-OCT-2026',
+                'invoice_date' => '2026-10-31',
+                'origin_city' => 'JAKARTA BARAT',
+                'status' => 'processing',
+            ]);
+
+            $result = $service->reconcile($invoice, $parsed);
+            $byResi = $result->items->keyBy('no_resi_awb');
+
+            $this->assertSame(4, $result->total_items_count);
+            $this->assertSame(3, $result->matched_count);
+            $this->assertSame(1, $result->discrepancy_count);
+
+            // 14 kg -> per_kg tier (13.500/kg)
+            $this->assertSame('matched', $byResi['201809070195']->audit_status);
+            $this->assertEquals(13500.0, (float) $byResi['201809070195']->agreed_rate);
+
+            // 4 kg -> flat tier (180.000 flat) + asuransi
+            $this->assertSame('matched', $byResi['201819917600']->audit_status);
+            $this->assertEquals(180000.0, (float) $byResi['201819917600']->agreed_rate);
+            $this->assertSame('Sesuai kontrak flat: Rp 180.000 + asuransi Rp 7.896', $byResi['201819917600']->reason());
+
+            // 4 kg overcharged flat (200.000 vs 180.000) -> koreksi Rp 20.000
+            $this->assertSame('discrepancy_rate', $byResi['201819917699']->audit_status);
+            $this->assertEquals(185000.0, (float) $byResi['201819917699']->expected_total);
+            $this->assertEquals(20000.0, (float) $byResi['201819917699']->discrepancy_amount);
+            $this->assertSame('Ongkir flat lebih mahal dari kontrak Rp 180.000', $byResi['201819917699']->reason());
+
+            // 77 kg lebih murah dari kontrak (15.640,5 vs 15.960)
+            $this->assertSame('matched', $byResi['201849765798']->audit_status);
+
+            // Multi-sheet XLSX: RV12112026 menggantikan ALL dan Sheet1 (Pricelist) dilewati
+            $parsedXlsx = $service->parseInvoiceFile($xlsxPath);
+            $this->assertCount(1, $parsedXlsx);
+            $this->assertSame('201767834281', $parsedXlsx[0]['no_resi_awb']);
+            $this->assertEquals(18375.0, $parsedXlsx[0]['billed_rate']);
+            $this->assertEquals(1587227.5, $parsedXlsx[0]['billed_total']);
+        } finally {
+            @unlink($csvPath);
+            @unlink($xlsxPath);
+        }
+    }
+
+    public function test_multiple_origin_cities_can_be_selected_and_reconciled_for_mixed_origin_invoice(): void
+    {
+        Queue::fake();
+        Storage::fake('local');
+
+        $role = Role::firstOrCreate(['name' => Utils::getSuperAdminName(), 'guard_name' => 'web']);
+        foreach (['ViewAny:FreightInvoice', 'View:FreightInvoice', 'Create:FreightInvoice'] as $permission) {
+            $role->givePermissionTo(Permission::firstOrCreate(['name' => $permission, 'guard_name' => 'web']));
+        }
+        $admin = User::factory()->create();
+        $admin->assignRole($role);
+        $this->actingAs($admin);
+
+        // Tambahkan rute asal BANDUNG & JAKARTA pada ekspedisi test
+        ExpeditionRateCard::create([
+            'expedition_id' => $this->expedition->id,
+            'origin_depo' => 'JAKARTA',
+            'destination_city' => 'SEMARANG',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 3500,
+            'min_kg' => 1,
+            'is_active' => true,
+        ]);
+        ExpeditionRateCard::create([
+            'expedition_id' => $this->expedition->id,
+            'origin_depo' => 'BANDUNG',
+            'destination_city' => 'TASIKMALAYA',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 2500,
+            'min_kg' => 1,
+            'is_active' => true,
+        ]);
+        ExpeditionRateCard::create([
+            'expedition_id' => $this->expedition->id,
+            'origin_depo' => 'JAKARTA',
+            'destination_city' => 'SURABAYA',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 5000,
+            'min_kg' => 1,
+            'is_active' => true,
+        ]);
+        ExpeditionRateCard::create([
+            'expedition_id' => $this->expedition->id,
+            'origin_depo' => 'BANDUNG',
+            'destination_city' => 'SURABAYA',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 6000,
+            'min_kg' => 1,
+            'is_active' => true,
+        ]);
+
+        // 1. Form Create mendukung pilih lebih dari satu kota asal
+        Livewire::test(CreateFreightInvoice::class)
+            ->fillForm([
+                'expedition_id' => $this->expedition->id,
+                'origin_city' => ['JAKARTA', 'BANDUNG'],
+                'invoice_file' => UploadedFile::fake()->create('Invoice Gabungan Multi Asal.xlsx', 50, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+            ])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $invoice = FreightInvoice::where('invoice_number', 'Invoice Gabungan Multi Asal')->sole();
+        $this->assertSame('JAKARTA, BANDUNG', $invoice->origin_city);
+        $this->assertSame(['JAKARTA', 'BANDUNG'], $invoice->originCities());
+
+        // 2. ReauditAction juga mendukung multi-origin
+        Livewire::test(ListFreightInvoices::class)
+            ->callAction(TestAction::make('reAudit')->table($invoice), data: ['origin_city' => ['JAKARTA', 'BANDUNG']])
+            ->assertHasNoFormErrors();
+
+        $this->assertSame('JAKARTA, BANDUNG', $invoice->fresh()->origin_city);
+
+        // 3. Rekonsiliasi mencocokkan masing-masing baris tanpa kolom asal terhadap seluruh kota asal yang dipilih
+        $service = new FreightReconciliationService;
+        $result = $service->reconcile($invoice->fresh(), [
+            ['no_resi_awb' => 'MULTI-01', 'origin_depo' => '', 'destination_city' => 'SEMARANG', 'billed_weight' => 10.0, 'billed_rate' => 3500.0, 'billed_total' => 35000.0],
+            ['no_resi_awb' => 'MULTI-02', 'origin_depo' => '', 'destination_city' => 'TASIKMALAYA', 'billed_weight' => 10.0, 'billed_rate' => 2500.0, 'billed_total' => 25000.0],
+            ['no_resi_awb' => 'MULTI-03', 'origin_depo' => '', 'destination_city' => 'SURABAYA', 'billed_weight' => 10.0, 'billed_rate' => 6000.0, 'billed_total' => 60000.0],
+            ['no_resi_awb' => 'MULTI-04', 'origin_depo' => '', 'destination_city' => 'JAYAPURA', 'billed_weight' => 10.0, 'billed_rate' => 15000.0, 'billed_total' => 150000.0],
+        ]);
+
+        $byResi = $result->items->keyBy('no_resi_awb');
+
+        $this->assertSame(4, $result->total_items_count);
+        $this->assertSame(3, $result->matched_count);
+        $this->assertSame(1, $result->unrecognized_count);
+        $this->assertSame(0, $result->discrepancy_count);
+
+        $this->assertSame('JAKARTA', $byResi['MULTI-01']->origin_depo);
+        $this->assertSame('matched', $byResi['MULTI-01']->audit_status);
+
+        $this->assertSame('BANDUNG', $byResi['MULTI-02']->origin_depo);
+        $this->assertSame('matched', $byResi['MULTI-02']->audit_status);
+
+        $this->assertSame('BANDUNG', $byResi['MULTI-03']->origin_depo);
+        $this->assertSame('matched', $byResi['MULTI-03']->audit_status);
+
+        $this->assertSame('missing_rate', $byResi['MULTI-04']->audit_status);
+        $this->assertStringContainsString('JAKARTA / BANDUNG → JAYAPURA', (string) $byResi['MULTI-04']->audit_notes);
     }
 
     /**

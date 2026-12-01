@@ -19,7 +19,9 @@ class TariffSearchHistory extends Model
         'user_id',
         'origin',
         'destination',
+        'district',
         'weight',
+        'qty',
         'service',
         'total_results',
         'cheapest_expedition',
@@ -40,6 +42,7 @@ class TariffSearchHistory extends Model
     {
         return [
             'weight' => 'float',
+            'qty' => 'integer',
             'total_amount' => 'float',
             'cheapest_cost' => 'float',
             'total_results' => 'integer',
@@ -48,7 +51,7 @@ class TariffSearchHistory extends Model
     }
 
     /**
-     * @return array<int, array{expedition: string, service: string, total_cost: float|int}>
+     * @return array<int, array{origin?: string, destination?: string, expedition: string, service: string, total_cost: float|int}>
      */
     public function getRatesList(): array
     {
@@ -59,15 +62,28 @@ class TariffSearchHistory extends Model
         try {
             /** @var FreightRateGoogleSheetService $service */
             $service = app(FreightRateGoogleSheetService::class);
-            $rates = $service->compareRates($this->origin, $this->destination, $this->weight, $this->service);
+            $origins = array_values(array_filter(array_map('trim', explode(',', (string) $this->origin))));
+            $destinations = array_values(array_filter(array_map('trim', explode(',', (string) $this->destination))));
+            $effectiveQty = max(1, (int) ($this->qty ?? 1));
+            $summary = [];
 
-            if (! empty($rates)) {
-                $summary = array_map(fn ($r) => [
-                    'expedition' => (string) $r['expedition'],
-                    'service' => (string) $r['service'],
-                    'total_cost' => $r['total_cost'],
-                ], $rates);
+            foreach ($origins as $origin) {
+                foreach ($destinations as $destination) {
+                    $rates = $service->compareRates($origin, $destination, (float) $this->weight, $this->service);
+                    foreach ($rates as $r) {
+                        $summary[] = [
+                            'origin' => $origin,
+                            'destination' => $destination,
+                            'expedition' => (string) $r['expedition'],
+                            'service' => (string) $r['service'],
+                            'total_cost' => (float) $r['total_cost'] * $effectiveQty,
+                        ];
+                    }
+                }
+            }
 
+            if ($summary !== []) {
+                usort($summary, fn (array $a, array $b): int => $a['total_cost'] <=> $b['total_cost']);
                 $this->update(['rates_summary' => $summary]);
 
                 return $summary;

@@ -114,8 +114,7 @@ class ItemsRelationManager extends RelationManager
                     ->label('Jenis')
                     ->trueLabel('HP & tablet')
                     ->falseLabel('Aksesoris & lainnya')
-                    ->placeholder('Semua')
-                    ->default(true),
+                    ->placeholder('Semua'),
                 SelectFilter::make('kode_gudang')
                     ->label('Gudang')
                     ->options(fn (): array => $this->getOwnerRecord()->items()

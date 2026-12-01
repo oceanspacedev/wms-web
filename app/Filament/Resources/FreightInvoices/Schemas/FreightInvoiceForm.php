@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\FreightInvoices\Schemas;
 
 use App\Models\ExpeditionRateCard;
+use App\Models\FreightInvoice;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
@@ -26,14 +27,19 @@ class FreightInvoiceForm
                     ->searchable()
                     ->required()
                     ->live()
-                    ->afterStateUpdated(fn (?string $state, Set $set) => $set('origin_city', static::defaultOrigin($state))),
+                    ->afterStateUpdated(fn (?string $state, Set $set) => $set('origin_city', static::defaultOrigins($state))),
 
                 Select::make('origin_city')
                     ->label('Kota Asal Pengiriman')
                     ->options(fn (Get $get): array => static::origins($get('expedition_id')))
+                    ->multiple()
                     ->searchable()
                     ->required()
-                    ->helperText('Untuk mencari Tarif Kontrak, karena invoice ekspedisi biasanya tidak mencantumkan kota asal.'),
+                    ->disabled(fn (Get $get): bool => blank($get('expedition_id')))
+                    ->placeholder(fn (Get $get): string => blank($get('expedition_id')) ? 'Pilih ekspedisi terlebih dahulu' : 'Pilih satu atau beberapa kota asal')
+                    ->formatStateUsing(fn (mixed $state): array => FreightInvoice::decodeOriginCities($state))
+                    ->dehydrateStateUsing(fn (mixed $state): ?string => FreightInvoice::encodeOriginCities($state))
+                    ->helperText('Bisa pilih satu atau beberapa kota asal untuk mencocokkan Tarif Kontrak bila dalam satu file ada beberapa rute asal pengiriman.'),
 
                 TextInput::make('invoice_number')
                     ->label('Nomor Invoice')
@@ -82,7 +88,20 @@ class FreightInvoiceForm
     }
 
     /**
-     * Kota asal yang tersedia di Tarif Kontrak ekspedisi.
+     * Nilai awal multi-select kota asal saat memilih ekspedisi.
+     *
+     * @return list<string>
+     */
+    public static function defaultOrigins(mixed $expeditionId): array
+    {
+        $default = static::defaultOrigin($expeditionId);
+
+        return $default !== null ? [$default] : [];
+    }
+
+    /**
+     * Kota asal yang tersedia di Tarif Kontrak ekspedisi (di-cache mengikuti versi route cache rate card
+     * agar dropdown tetap instan meski ekspedisi punya ratusan ribu tarif seperti J&T Cargo).
      *
      * @return array<string, string>
      */
@@ -92,12 +111,6 @@ class FreightInvoiceForm
             return [];
         }
 
-        return ExpeditionRateCard::query()
-            ->where('expedition_id', $expeditionId)
-            ->where('is_active', true)
-            ->distinct()
-            ->orderBy('origin_depo')
-            ->pluck('origin_depo', 'origin_depo')
-            ->all();
+        return ExpeditionRateCard::activeOriginsForExpedition((int) $expeditionId);
     }
 }

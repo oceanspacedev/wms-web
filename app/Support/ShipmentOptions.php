@@ -6,6 +6,7 @@ use App\Filament\Resources\CsaShipments\Pages\ListCsaShipments;
 use App\Models\CsaShipment;
 use App\Models\Expedition;
 use App\Models\WarehouseMapping;
+use App\Services\BadanUsahaResolver;
 
 /**
  * Pilihan dropdown Data Pengiriman, mengikuti dropdown per tab di spreadsheet "Update Pengiriman"
@@ -77,14 +78,17 @@ final class ShipmentOptions
      */
     public static function badanUsaha(?string $cabang = null, ?string $current = null): array
     {
-        $rawOptions = self::forField('badan_usaha', $cabang, null);
+        // Pilihan dari master Badan Usaha (aktif), badan usaha yang biasa dipakai cabang ini di urutan atas
+        $active = app(BadanUsahaResolver::class)->all()->where('is_active', true)->pluck('nama')->all();
+        $usedByCabang = array_map(
+            fn (string $value): string => ListCsaShipments::canonicalBadanUsaha($value),
+            array_values(self::forField('badan_usaha', $cabang, null)),
+        );
+
         $options = [];
 
-        foreach ($rawOptions as $value) {
-            $canonical = ListCsaShipments::canonicalBadanUsaha((string) $value);
-            if ($canonical !== '') {
-                $options[$canonical] = $canonical;
-            }
+        foreach ([...array_intersect($usedByCabang, $active), ...$active] as $nama) {
+            $options[$nama] = $nama;
         }
 
         if (filled($current)) {

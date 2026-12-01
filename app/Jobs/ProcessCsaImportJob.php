@@ -4,7 +4,11 @@ namespace App\Jobs;
 
 use App\Models\CsaImport;
 use App\Models\CsaShipment;
+use App\Services\BadanUsahaResolver;
 use App\Services\CsaExcelParserService;
+use App\Services\NotaOcr\NotaOcrSettings;
+use App\Services\TrackingOrderNotaVerificationService;
+use App\Services\TrackingOrderShipmentSyncService;
 use Exception;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -65,7 +69,7 @@ class ProcessCsaImportJob implements ShouldQueue
                 'summary_by_sheet' => $result['by_sheet'],
             ]);
 
-            [$totalNew, $totalUpdated, $totalSkipped] = CsaShipment::withoutLookupCacheFlush(
+            [$totalNew, $totalUpdated, $totalSkipped] = CsaShipment::bulkWrite(
                 fn (): array => $reportType === CsaImport::REPORT_TRANSFER
                     ? $this->saveTransferOrders($result['shipments'])
                     : $this->saveShipments($result['shipments'])
@@ -78,6 +82,7 @@ class ProcessCsaImportJob implements ShouldQueue
                 'total_new' => $totalNew,
                 'total_updated' => $totalUpdated,
                 'total_skipped' => $totalSkipped,
+                'total_synced' => $this->csaImport->shipments()->where('is_synced', true)->count(),
             ]);
 
             // Sinkron ke Google Sheet selalu berjalan di antrean (bisa lebih dari 1 jam untuk laporan sebulan)
@@ -100,69 +105,95 @@ class ProcessCsaImportJob implements ShouldQueue
     /**
      * Simpan SJ hasil ekstraksi ke Data Pengiriman. SJ yang sudah ada dari upload sebelumnya diperbarui
      * data CSA-nya tanpa menimpa isian admin, sehingga upload ulang tidak membuat data dobel.
-     * SJ yang sudah ada di data hasil import spreadsheet dengan total yang sama dilewati (aturan sheet lama,
-     * lihat sameAsSpreadsheet()).
+     * Baris laporan tetap disimpan saat pengirimannya sudah ada di spreadsheet. Penanda sinkron hanya
+     * mencegah pengiriman ulang ke Google Sheet.
      *
      * @param  array<int, array<string, mixed>>  $items
-     * @return array{0: int, 1: int, 2: int} [SJ baru, SJ upload lama yang diperbarui, SJ yang sudah ada di spreadsheet]
+     * @return array{0: int, 1: int, 2: int} [SJ baru, SJ upload lama yang diperbarui, SJ dilewati]
      */
     protected function saveShipments(array $items): array
     {
         $totalNew = 0;
         $totalUpdated = 0;
-        $totalSkipped = 0;
+        $syncService = app(TrackingOrderShipmentSyncService::class);
 
         foreach (array_chunk($items, 500) as $chunk) {
             $sjNumbers = array_column($chunk, 'no_sj');
 
-            $existing = CsaShipment::query()
-                ->where('source', CsaShipment::SOURCE_CSA)
+            $existing = collect();
+            $suratJalanRows = collect();
+
+            CsaShipment::query()
+                ->whereIn('source', [CsaShipment::SOURCE_CSA, CsaShipment::SOURCE_SURAT_JALAN])
                 ->whereIn('no_sj', $sjNumbers)
                 ->get()
-                ->keyBy(fn (CsaShipment $shipment): string => $this->matchKey($shipment->no_sj, $shipment->badan_usaha));
+                ->each(function (CsaShipment $shipment) use ($existing, $suratJalanRows): void {
+                    if ($shipment->source === CsaShipment::SOURCE_CSA) {
+                        $existing->put($this->matchKey($shipment->no_sj, $shipment->badan_usaha), $shipment);
+                    } else {
+                        $suratJalanRows->put(trim((string) $shipment->no_sj), $shipment);
+                    }
+                });
 
-            // Total baris spreadsheet per cabang + No SJ
-            $spreadsheetTotals = CsaShipment::query()
-                ->toBase()
+            $spreadsheetRows = CsaShipment::query()
                 ->where('source', CsaShipment::SOURCE_SPREADSHEET)
                 ->whereIn('no_sj', $sjNumbers)
-                ->get(['no_sj', 'target_sheet', 'total_nominal_sj'])
-                ->groupBy(fn (object $row): string => $this->spreadsheetKey($row->target_sheet, $row->no_sj))
-                ->map(fn ($rows): array => $rows->pluck('total_nominal_sj')->map(fn ($total): float => (float) $total)->all());
+                ->get(['source', 'no_sj', 'target_sheet', 'badan_usaha_id', 'tujuan_dealer', 'tanggal_kirim', 'total_nominal_sj'])
+                ->groupBy('no_sj');
 
             $records = [];
             $now = now();
 
             foreach ($chunk as $item) {
+                $sale = new CsaShipment([...$item, 'source' => CsaShipment::SOURCE_CSA]);
+                $sale->badan_usaha_id = app(BadanUsahaResolver::class)->resolveId($item['badan_usaha']);
+                $alreadyInSheet = $spreadsheetRows->get($item['no_sj'], collect())
+                    ->contains(fn (CsaShipment $sheet): bool => TrackingOrderShipmentSyncService::isSpreadsheetCopy($sale, $sheet));
                 $shipment = $existing->get($this->matchKey($item['no_sj'], $item['badan_usaha']));
 
                 if ($shipment) {
-                    $this->refreshFromCsa($shipment, $item);
+                    $this->refreshFromCsa($shipment, $item, $alreadyInSheet);
                     $totalUpdated++;
 
                     continue;
                 }
 
-                // Sudah ada di spreadsheet dengan No SJ & total sama: tidak ditambah, data spreadsheet tidak ditimpa.
-                // Total beda tetap masuk sebagai baris baru dengan No SJ yang sama.
-                $totals = $spreadsheetTotals->get($this->spreadsheetKey($item['target_sheet'], $item['no_sj']), []);
+                // Legacy: baris source surat_jalan tidak dibuat lagi, tapi yang lama dipromosikan ke CSA tanpa dobel
+                // baris, kecuali badan usahanya jelas berbeda dengan baris laporan ini
+                $fromSuratJalan = $suratJalanRows->get(trim((string) $item['no_sj']));
 
-                if ($this->sameAsSpreadsheet($totals, (float) $item['total_nominal_sj'])) {
-                    $totalSkipped++;
+                if ($fromSuratJalan instanceof CsaShipment
+                    && ($fromSuratJalan->badan_usaha_id === null || $fromSuratJalan->badan_usaha_id === $sale->badan_usaha_id)
+                    && ! collect(['nama_ekspedisi', 'alamat_kirim', 'nama_kota', 'tanggal_diterima', 'status_pengiriman'])
+                        ->contains(fn (string $field): bool => filled($fromSuratJalan->{$field}))) {
+                    $suratJalanRows->forget(trim((string) $item['no_sj']));
+                    $fromSuratJalan->source = CsaShipment::SOURCE_CSA;
+                    $fromSuratJalan->badan_usaha = $item['badan_usaha'];
+                    $this->refreshFromCsa($fromSuratJalan, $item, $alreadyInSheet);
+                    $totalUpdated++;
 
                     continue;
                 }
 
                 $totalNew++;
-                $records[] = $this->newRecord($item, CsaShipment::SOURCE_CSA, $now);
+                $records[] = [
+                    ...$this->newRecord($item, CsaShipment::SOURCE_CSA, $now),
+                    'already_in_sheet' => $alreadyInSheet,
+                    'is_synced' => $alreadyInSheet,
+                    'synced_at' => $alreadyInSheet ? $now : null,
+                ];
             }
 
             if ($records !== []) {
                 DB::table('csa_shipments')->insert($records);
             }
+
+            $syncService->syncNoSj($sjNumbers);
         }
 
-        return [$totalNew, $totalUpdated, $totalSkipped];
+        $this->reevaluateFlaggedTrackingOrders();
+
+        return [$totalNew, $totalUpdated, 0];
     }
 
     /**
@@ -259,6 +290,7 @@ class ProcessCsaImportJob implements ShouldQueue
             'tanggal_kirim' => $item['tanggal_kirim'],
             'tanggal_diterima' => $item['tanggal_diterima'] ?? null,
             'badan_usaha' => $item['badan_usaha'],
+            'badan_usaha_id' => app(BadanUsahaResolver::class)->resolveId($item['badan_usaha']),
             'kode_gudang' => $item['kode_gudang'],
             'nama_gudang' => $item['nama_gudang'],
             'target_sheet' => $item['target_sheet'],
@@ -284,67 +316,75 @@ class ProcessCsaImportJob implements ShouldQueue
         ];
     }
 
-    protected function spreadsheetKey(?string $cabang, ?string $noSj): string
-    {
-        return mb_strtoupper(trim((string) $cabang)).'|'.trim((string) $noSj);
-    }
-
-    /**
-     * SJ CSA dianggap sama dengan baris spreadsheet (cabang + No SJ sama) kalau totalnya sama sampai rupiah,
-     * sama setelah ditambah PPN 11% (admin cabang mengetik nominal termasuk PPN; toleransi 0,5% untuk
-     * pembulatan), atau total di spreadsheet dikosongkan.
-     *
-     * @param  list<float>  $spreadsheetTotals
-     */
-    protected function sameAsSpreadsheet(array $spreadsheetTotals, float $csaTotal): bool
-    {
-        $withPpn = $csaTotal * 1.11;
-
-        foreach ($spreadsheetTotals as $total) {
-            if ($total === 0.0
-                || round($total) === round($csaTotal)
-                || abs($total - $withPpn) <= max(2, $withPpn * 0.005)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     /**
      * Perbarui SJ yang sudah ada dengan data laporan CSA terbaru. Isian admin (ekspedisi, resi, status,
      * tanggal diterima, dll.) tidak pernah ditimpa; hanya diisi dari laporan kalau masih kosong.
      *
      * @param  array<string, mixed>  $item
      */
-    protected function refreshFromCsa(CsaShipment $shipment, array $item): void
+    protected function refreshFromCsa(CsaShipment $shipment, array $item, ?bool $alreadyInSheet = null): void
     {
         $shipment->csa_import_id = $this->csaImport->id;
+        $reportFields = [];
 
         foreach (CsaShipment::CSA_FIELDS as $field) {
-            $shipment->{$field} = $item[$field] ?? null;
+            $value = $item[$field] ?? null;
+            if (blank($value) && $shipment->hasSjFilledValue($field)) {
+                continue;
+            }
+
+            $shipment->{$field} = $value;
+            $reportFields[] = $field;
         }
 
         foreach (CsaShipment::FILL_IF_EMPTY_FIELDS as $field) {
             $current = $shipment->{$field};
             $isEmpty = blank($current) || (in_array($field, ['qty_koli', 'berat'], true) && (float) $current === 0.0);
 
-            if ($isEmpty && filled($item[$field] ?? null)) {
+            if (filled($item[$field] ?? null) && ($isEmpty || $shipment->hasSjFilledValue($field))) {
                 $shipment->{$field} = $item[$field];
+                $reportFields[] = $field;
             }
+        }
+
+        $shipment->releaseSjFilledValues($reportFields);
+
+        if ($alreadyInSheet && ! $shipment->is_synced) {
+            $shipment->fill(['already_in_sheet' => true, 'is_synced' => true, 'synced_at' => now(), 'sync_error' => null]);
+        } elseif ($alreadyInSheet === false && $shipment->already_in_sheet && $shipment->isDirty(['target_sheet', 'total_nominal_sj'])) {
+            $shipment->fill(['already_in_sheet' => false, 'is_synced' => false, 'synced_at' => null, 'sync_error' => null]);
         }
 
         $shipment->save();
     }
 
     /**
-     * Kunci pencocokan SJ antar upload: Nomor SJ + badan usaha (nomor SJ bisa sama di badan usaha lain).
+     * Data pengiriman baru masuk: surat jalan yang ditandai AI "Perlu dicek" dinilai ulang dari bacaan foto yang
+     * sudah tersimpan (tanpa memanggil AI). Gagal di sini tidak boleh menggagalkan import.
+     */
+    protected function reevaluateFlaggedTrackingOrders(): void
+    {
+        if (! app(NotaOcrSettings::class)->isEnabled()) {
+            return;
+        }
+
+        try {
+            app(TrackingOrderNotaVerificationService::class)->reevaluatePending();
+        } catch (Throwable $exception) {
+            report($exception);
+        }
+    }
+
+    /**
+     * Kunci baris CSA: No SJ + badan usaha master, supaya "CV. TOP SELULAR" dan "CV TOP SELLULAR" untuk SJ yang
+     * sama tidak jadi dua baris. Ejaan yang belum dikenal master tetap dibandingkan sebagai teks.
      */
     protected function matchKey(?string $noSj, ?string $badanUsaha): string
     {
-        $bu = preg_replace('/\s+/', ' ', str_replace('.', '', mb_strtoupper(trim((string) $badanUsaha))));
+        $resolver = app(BadanUsahaResolver::class);
+        $bu = $resolver->resolveId($badanUsaha);
 
-        return trim((string) $noSj).'|'.$bu;
+        return trim((string) $noSj).'|'.($bu !== null ? '#'.$bu : BadanUsahaResolver::compact($badanUsaha));
     }
 
     /**

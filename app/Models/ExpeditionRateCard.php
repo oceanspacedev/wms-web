@@ -107,19 +107,16 @@ class ExpeditionRateCard extends Model
 
     /**
      * Hitung ongkir baku berdasarkan jenis tarif: per_kg dikali max(berat, min_kg minimal 1 kg),
-     * sedangkan flat/koli/kubikasi/dokumen memakai nilai tarif utuh.
+     * sedangkan flat/koli/kubikasi/dokumen memakai nilai tarif utuh; hasilnya dikalikan qty pengiriman.
      */
-    public function calculateShippingCost(float $weight): float
+    public function calculateShippingCost(float $weight, int $qty = 1): float
     {
         $rate = (float) $this->rate_per_kg;
+        $baseCost = $this->isFlatPricing()
+            ? $rate
+            : max($weight, max(1.0, (float) $this->min_kg)) * $rate;
 
-        if ($this->isFlatPricing()) {
-            return $rate;
-        }
-
-        $minKg = max(1.0, (float) $this->min_kg);
-
-        return max($weight, $minKg) * $rate;
+        return $baseCost * max(1, $qty);
     }
 
     public function pricingLabel(): string
@@ -143,5 +140,33 @@ class ExpeditionRateCard extends Model
         Cache::forever(self::ROUTE_CACHE_VERSION_KEY, $next);
 
         return null;
+    }
+
+    /**
+     * Daftar kota asal aktif milik suatu ekspedisi (memanfaatkan Loose Index Scan + cache agar tetap <10 ms
+     * walau tabel memiliki ratusan ribu baris seperti J&T Cargo).
+     *
+     * @return array<string, string>
+     */
+    public static function activeOriginsForExpedition(int $expeditionId): array
+    {
+        $version = self::routeCacheVersion();
+
+        return Cache::remember(
+            "freight_invoice_origins:v{$version}:exp_{$expeditionId}",
+            now()->addHours(12),
+            function () use ($expeditionId): array {
+                $origins = self::query()
+                    ->where('expedition_id', $expeditionId)
+                    ->where('is_active', true)
+                    ->groupBy('expedition_id', 'is_active', 'origin_depo')
+                    ->pluck('origin_depo', 'origin_depo')
+                    ->all();
+
+                ksort($origins, SORT_NATURAL | SORT_FLAG_CASE);
+
+                return $origins;
+            },
+        );
     }
 }

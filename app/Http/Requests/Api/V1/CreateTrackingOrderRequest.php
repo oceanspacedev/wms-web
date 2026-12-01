@@ -4,6 +4,7 @@ namespace App\Http\Requests\Api\V1;
 
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class CreateTrackingOrderRequest extends FormRequest
 {
@@ -25,6 +26,8 @@ class CreateTrackingOrderRequest extends FormRequest
         return [
             // Tiap badan usaha punya urutan nomor sendiri, jadi nomor SJ yang sama bisa sah ke dealer lain.
             'no_sj' => ['required', 'string', 'max:100'],
+            // Opsional selama aplikasi lama belum mengirim; kosong = ditebak dari data pengiriman
+            'badan_usaha_id' => ['nullable', 'integer', Rule::exists('badan_usahas', 'id')->where('is_active', true)],
             'nama_dealer' => ['required', 'string', 'max:255'],
             'alamat_dealer' => ['nullable', 'string', 'max:1000'],
             'jumlah_value_nota' => ['nullable', 'numeric', 'min:0'],
@@ -50,6 +53,7 @@ class CreateTrackingOrderRequest extends FormRequest
     {
         return [
             'no_sj.required' => 'Nomor Surat Jalan wajib diisi.',
+            'badan_usaha_id.exists' => 'Badan usaha tidak dikenal atau sudah tidak aktif.',
             'nama_dealer.required' => 'Nama dealer / toko tujuan wajib diisi.',
             'nama_penerima.required' => 'Nama penerima wajib diisi.',
             'foto_nota_sj.required' => 'Foto nota surat jalan wajib diunggah.',

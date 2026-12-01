@@ -137,9 +137,10 @@ class CheckTariffTest extends TestCase
     {
         Livewire::actingAs($this->user)
             ->test(CheckTariff::class)
-            ->assertSet('data.origin', null)
-            ->assertSet('data.destination', null)
+            ->assertSet('data.origin', [])
+            ->assertSet('data.destination', [])
             ->assertSet('data.weight', null)
+            ->assertSet('data.qty', null)
             ->assertSet('hasSearched', false)
             ->assertSet('showHistory', false)
             ->assertSee('History')
@@ -165,8 +166,8 @@ class CheckTariffTest extends TestCase
     {
         Livewire::actingAs($this->user)
             ->test(CheckTariff::class)
-            ->set('data.origin', 'JAKARTA')
-            ->set('data.destination', 'BANDUNG')
+            ->set('data.origin', ['JAKARTA'])
+            ->set('data.destination', ['BANDUNG'])
             ->set('data.weight', 10)
             ->set('data.service', 'DARAT')
             ->call('checkTariff')
@@ -187,8 +188,8 @@ class CheckTariffTest extends TestCase
     {
         Livewire::actingAs($this->user)
             ->test(CheckTariff::class)
-            ->set('data.origin', 'CIREBON')
-            ->set('data.destination', 'BANDUNG')
+            ->set('data.origin', ['CIREBON'])
+            ->set('data.destination', ['BANDUNG'])
             ->set('data.weight', 5)
             ->set('data.service', 'UDARA')
             ->call('checkTariff')
@@ -207,15 +208,16 @@ class CheckTariffTest extends TestCase
     {
         Livewire::actingAs($this->user)
             ->test(CheckTariff::class)
-            ->set('data.origin', 'JAKARTA')
-            ->set('data.destination', 'SURABAYA')
+            ->set('data.origin', ['JAKARTA'])
+            ->set('data.destination', ['SURABAYA'])
             ->set('data.weight', 20)
             ->call('checkTariff')
             ->assertSet('hasSearched', true)
             ->call('resetSearch')
-            ->assertSet('data.origin', null)
-            ->assertSet('data.destination', null)
+            ->assertSet('data.origin', [])
+            ->assertSet('data.destination', [])
             ->assertSet('data.weight', null)
+            ->assertSet('data.qty', null)
             ->assertSet('hasSearched', false)
             ->assertDontSee('Hasil Cek Tarif');
     }
@@ -236,8 +238,8 @@ class CheckTariffTest extends TestCase
         Livewire::actingAs($this->user)
             ->test(CheckTariff::class)
             ->call('applyHistory', $history->id)
-            ->assertSet('data.origin', 'CIREBON')
-            ->assertSet('data.destination', 'BANDUNG')
+            ->assertSet('data.origin', ['CIREBON'])
+            ->assertSet('data.destination', ['BANDUNG'])
             ->assertSet('data.weight', 5)
             ->assertSet('hasSearched', true)
             ->assertSee('21 EXPRES')
@@ -283,8 +285,8 @@ class CheckTariffTest extends TestCase
         Livewire::actingAs($this->user)
             ->test(CheckTariff::class)
             ->call('loadScreenshotExample')
-            ->assertSet('data.origin', 'MANADO')
-            ->assertSet('data.destination', 'PALEMBANG')
+            ->assertSet('data.origin', ['MANADO'])
+            ->assertSet('data.destination', ['PALEMBANG'])
             ->assertSet('data.weight', 26)
             ->assertSet('data.total_amount', 59040000)
             ->assertSet('hasSearched', true)
@@ -313,8 +315,8 @@ class CheckTariffTest extends TestCase
     {
         $test = Livewire::actingAs($this->user)
             ->test(CheckTariff::class)
-            ->set('data.origin', 'JAKARTA')
-            ->set('data.destination', 'BANDUNG')
+            ->set('data.origin', ['JAKARTA'])
+            ->set('data.destination', ['BANDUNG'])
             ->set('data.weight', 26)
             ->set('data.service', '')
             ->call('checkTariff')
@@ -393,8 +395,8 @@ class CheckTariffTest extends TestCase
 
         $component = Livewire::actingAs($this->user)
             ->test(CheckTariff::class)
-            ->set('data.origin', 'CIREBON')
-            ->set('data.destination', 'JAKARTA')
+            ->set('data.origin', ['CIREBON'])
+            ->set('data.destination', ['JAKARTA'])
             ->set('data.weight', 10)
             ->set('data.service', '')
             ->call('checkTariff')
@@ -410,6 +412,440 @@ class CheckTariffTest extends TestCase
         $this->assertSame('KARYA MANDIRI', $rates[2]['expedition']);
         $this->assertEquals(150000.0, $rates[2]['total_cost']);
         $this->assertTrue($rates[2]['is_flat']);
+    }
+
+    public function test_check_tariff_supports_district_lookup_with_city_level_fallback(): void
+    {
+        $sentral = Expedition::create(['name' => 'SENTRAL CARGO', 'code' => 'SNT', 'is_active' => true]);
+        $express21 = Expedition::create(['name' => '21 EXPRES', 'code' => '21EXP', 'is_active' => true]);
+
+        // SENTRAL CARGO punya tarif khusus per kecamatan: ANDIR lebih murah (3.000) daripada SOREANG (5.500)
+        ExpeditionRateCard::create([
+            'expedition_id' => $sentral->id,
+            'origin_depo' => 'JAKARTA',
+            'destination_city' => 'BANDUNG',
+            'destination_district' => 'ANDIR',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 3000,
+            'min_kg' => 1,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '2',
+            'is_active' => true,
+        ]);
+
+        ExpeditionRateCard::create([
+            'expedition_id' => $sentral->id,
+            'origin_depo' => 'JAKARTA',
+            'destination_city' => 'BANDUNG',
+            'destination_district' => 'SOREANG',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 5500,
+            'min_kg' => 1,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '2-3',
+            'is_active' => true,
+        ]);
+
+        // 21 EXPRES hanya punya tarif level kota BANDUNG (tanpa rincian kecamatan)
+        ExpeditionRateCard::create([
+            'expedition_id' => $express21->id,
+            'origin_depo' => 'JAKARTA',
+            'destination_city' => 'BANDUNG',
+            'destination_district' => null,
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 4500,
+            'min_kg' => 1,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '1-2',
+            'is_active' => true,
+        ]);
+
+        $component = Livewire::actingAs($this->user)
+            ->test(CheckTariff::class)
+            ->set('data.origin', ['JAKARTA'])
+            ->set('data.destination', ['BANDUNG'])
+            ->set('data.district', 'SOREANG')
+            ->set('data.weight', 10)
+            ->set('data.service', 'DARAT')
+            ->call('checkTariff')
+            ->assertSet('hasSearched', true)
+            ->assertSet('searchedDistrict', 'SOREANG')
+            ->assertSee('Kec. SOREANG')
+            ->assertSee('Tarif Kota');
+
+        $rates = $component->get('rates');
+        $this->assertCount(2, $rates);
+        $this->assertSame('21 EXPRES', $rates[0]['expedition']);
+        $this->assertSame('city', $rates[0]['match_scope']);
+        $this->assertEquals(45000.0, $rates[0]['total_cost']);
+
+        // SENTRAL harus mengambil tarif SOREANG (55.000), bukan ANDIR (30.000)
+        $this->assertSame('SENTRAL CARGO', $rates[1]['expedition']);
+        $this->assertSame('district', $rates[1]['match_scope']);
+        $this->assertSame('SOREANG', $rates[1]['matched_district']);
+        $this->assertEquals(55000.0, $rates[1]['total_cost']);
+
+        $this->assertDatabaseHas('tariff_search_histories', [
+            'origin' => 'JAKARTA',
+            'destination' => 'BANDUNG',
+            'district' => 'SOREANG',
+            'weight' => 10,
+        ]);
+
+        // Bisa cari kecamatan langsung tanpa memilih kota tujuan lebih dulu
+        $directSelection = Livewire::actingAs($this->user)
+            ->test(CheckTariff::class)
+            ->set('data.origin', ['JAKARTA']);
+
+        $districtSearchResults = $directSelection->instance()->searchDistrictsForOrigin('JAKARTA', 'sore');
+        $this->assertSame(['BANDUNG||SOREANG' => 'SOREANG (Kota: BANDUNG)'], $districtSearchResults);
+
+        $directSelection
+            ->set('data.district', 'BANDUNG||SOREANG')
+            ->assertSet('data.destination', ['BANDUNG'])
+            ->assertSet('data.district', 'SOREANG');
+    }
+
+    public function test_check_tariff_supports_selecting_multiple_origin_cities_in_one_comparison(): void
+    {
+        $sentral = Expedition::create(['name' => 'SENTRAL CARGO', 'code' => 'SNT', 'is_active' => true]);
+        $express21 = Expedition::create(['name' => '21 EXPRES', 'code' => '21EXP', 'is_active' => true]);
+
+        // SURABAYA -> DENPASAR lebih murah (3.500/kg = 35.000)
+        ExpeditionRateCard::create([
+            'expedition_id' => $sentral->id,
+            'origin_depo' => 'SURABAYA',
+            'destination_city' => 'DENPASAR',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 3500,
+            'min_kg' => 1,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '2',
+            'is_active' => true,
+        ]);
+
+        // SURABAYA -> MATARAM hanya ada dari SURABAYA
+        ExpeditionRateCard::create([
+            'expedition_id' => $sentral->id,
+            'origin_depo' => 'SURABAYA',
+            'destination_city' => 'MATARAM',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 6000,
+            'min_kg' => 1,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '3',
+            'is_active' => true,
+        ]);
+
+        // JAKARTA -> DENPASAR lebih mahal (7.000/kg = 70.000)
+        ExpeditionRateCard::create([
+            'expedition_id' => $express21->id,
+            'origin_depo' => 'JAKARTA',
+            'destination_city' => 'DENPASAR',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 7000,
+            'min_kg' => 1,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '3-4',
+            'is_active' => true,
+        ]);
+
+        // JAKARTA -> MAKASSAR hanya ada dari JAKARTA
+        ExpeditionRateCard::create([
+            'expedition_id' => $express21->id,
+            'origin_depo' => 'JAKARTA',
+            'destination_city' => 'MAKASSAR',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 9000,
+            'min_kg' => 1,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '4',
+            'is_active' => true,
+        ]);
+
+        $component = Livewire::actingAs($this->user)
+            ->test(CheckTariff::class)
+            ->set('data.origin', ['JAKARTA', 'SURABAYA']);
+
+        // Daftar tujuan adalah gabungan dari semua kota asal yang dipilih
+        $destinations = $component->instance()->getDestinationOptionsForOrigins(['JAKARTA', 'SURABAYA']);
+        $this->assertArrayHasKey('DENPASAR', $destinations);
+        $this->assertArrayHasKey('MATARAM', $destinations);
+        $this->assertArrayHasKey('MAKASSAR', $destinations);
+
+        $component
+            ->set('data.destination', ['DENPASAR'])
+            ->set('data.weight', 10)
+            ->set('data.service', 'DARAT')
+            ->call('checkTariff')
+            ->assertSet('hasSearched', true)
+            ->assertSet('searchedOrigins', ['JAKARTA', 'SURABAYA'])
+            ->assertSet('searchedDestinations', ['DENPASAR'])
+            ->assertSee('Kota Asal')
+            ->assertSee('SURABAYA')
+            ->assertSee('JAKARTA')
+            ->assertSee('SENTRAL CARGO')
+            ->assertSee('21 EXPRES');
+
+        $rates = $component->get('rates');
+        $this->assertCount(2, $rates);
+        $this->assertSame('SURABAYA', $rates[0]['origin']);
+        $this->assertSame('DENPASAR', $rates[0]['destination']);
+        $this->assertSame('SENTRAL CARGO', $rates[0]['expedition']);
+        $this->assertEquals(35000.0, $rates[0]['total_cost']);
+        $this->assertSame('JAKARTA', $rates[1]['origin']);
+        $this->assertSame('DENPASAR', $rates[1]['destination']);
+        $this->assertSame('21 EXPRES', $rates[1]['expedition']);
+        $this->assertEquals(70000.0, $rates[1]['total_cost']);
+
+        $history = TariffSearchHistory::query()->latest('id')->first();
+        $this->assertNotNull($history);
+        $this->assertSame('JAKARTA, SURABAYA', $history->origin);
+        $this->assertSame('DENPASAR', $history->destination);
+
+        // Buka kembali riwayat multi-origin harus memulihkan semua kota asal
+        Livewire::actingAs($this->user)
+            ->test(CheckTariff::class)
+            ->call('applyHistory', $history->id)
+            ->assertSet('data.origin', ['SURABAYA', 'JAKARTA'])
+            ->assertSet('data.destination', ['DENPASAR'])
+            ->assertSet('searchedOrigins', ['SURABAYA', 'JAKARTA'])
+            ->assertSet('searchedDestinations', ['DENPASAR'])
+            ->assertSee('Kota Asal')
+            ->assertSee('SURABAYA')
+            ->assertSee('JAKARTA');
+    }
+
+    public function test_check_tariff_supports_selecting_multiple_destination_cities_and_origins(): void
+    {
+        $sentral = Expedition::create(['name' => 'SENTRAL CARGO', 'code' => 'SNT', 'is_active' => true]);
+        $express21 = Expedition::create(['name' => '21 EXPRES', 'code' => '21EXP', 'is_active' => true]);
+
+        // JAKARTA -> MATARAM (2.500/kg = 25.000) dengan kecamatan AMPENAN
+        ExpeditionRateCard::create([
+            'expedition_id' => $sentral->id,
+            'origin_depo' => 'JAKARTA',
+            'destination_city' => 'MATARAM',
+            'destination_district' => 'AMPENAN',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 2500,
+            'min_kg' => 1,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '2',
+            'is_active' => true,
+        ]);
+
+        // JAKARTA -> KUPANG (4.000/kg = 40.000) dengan kecamatan OEBOBO
+        ExpeditionRateCard::create([
+            'expedition_id' => $express21->id,
+            'origin_depo' => 'JAKARTA',
+            'destination_city' => 'KUPANG',
+            'destination_district' => 'OEBOBO',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 4000,
+            'min_kg' => 1,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '2-3',
+            'is_active' => true,
+        ]);
+
+        // BANDUNG -> KUPANG (3.000/kg = 30.000)
+        ExpeditionRateCard::create([
+            'expedition_id' => $sentral->id,
+            'origin_depo' => 'BANDUNG',
+            'destination_city' => 'KUPANG',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 3000,
+            'min_kg' => 1,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '2',
+            'is_active' => true,
+        ]);
+
+        // 1. Satu kota asal -> beberapa kota tujuan
+        $component = Livewire::actingAs($this->user)
+            ->test(CheckTariff::class)
+            ->set('data.origin', ['JAKARTA'])
+            ->set('data.destination', ['MATARAM', 'KUPANG']);
+
+        $districts = $component->instance()->getDistrictOptionsForRoutes(['JAKARTA'], ['MATARAM', 'KUPANG']);
+        $this->assertArrayHasKey('AMPENAN', $districts);
+        $this->assertArrayHasKey('OEBOBO', $districts);
+
+        $component
+            ->set('data.weight', 10)
+            ->set('data.service', 'DARAT')
+            ->call('checkTariff')
+            ->assertSet('hasSearched', true)
+            ->assertSet('searchedOrigins', ['JAKARTA'])
+            ->assertSet('searchedDestinations', ['MATARAM', 'KUPANG'])
+            ->assertSee('Kota Tujuan')
+            ->assertSee('MATARAM')
+            ->assertSee('KUPANG');
+
+        $rates = $component->get('rates');
+        $this->assertCount(2, $rates);
+        $this->assertSame('MATARAM', $rates[0]['destination']);
+        $this->assertEquals(25000.0, $rates[0]['total_cost']);
+        $this->assertSame('KUPANG', $rates[1]['destination']);
+        $this->assertEquals(40000.0, $rates[1]['total_cost']);
+
+        $singleOriginHistory = TariffSearchHistory::query()->latest('id')->first();
+        $this->assertNotNull($singleOriginHistory);
+        $this->assertSame('JAKARTA', $singleOriginHistory->origin);
+        $this->assertSame('MATARAM, KUPANG', $singleOriginHistory->destination);
+
+        // Buka kembali riwayat multi-destination memulihkan semua kota tujuan
+        Livewire::actingAs($this->user)
+            ->test(CheckTariff::class)
+            ->call('applyHistory', $singleOriginHistory->id)
+            ->assertSet('data.origin', ['JAKARTA'])
+            ->assertSet('data.destination', ['MATARAM', 'KUPANG'])
+            ->assertSet('searchedDestinations', ['MATARAM', 'KUPANG'])
+            ->assertSee('Kota Tujuan')
+            ->assertSee('MATARAM')
+            ->assertSee('KUPANG');
+
+        // 2. Beberapa kota asal x beberapa kota tujuan sekaligus
+        $multiBoth = Livewire::actingAs($this->user)
+            ->test(CheckTariff::class)
+            ->set('data.origin', ['JAKARTA', 'BANDUNG'])
+            ->set('data.destination', ['MATARAM', 'KUPANG'])
+            ->set('data.weight', 10)
+            ->set('data.service', 'DARAT')
+            ->call('checkTariff')
+            ->assertSet('hasSearched', true)
+            ->assertSet('searchedOrigins', ['JAKARTA', 'BANDUNG'])
+            ->assertSet('searchedDestinations', ['MATARAM', 'KUPANG'])
+            ->assertSee('Kota Asal')
+            ->assertSee('Kota Tujuan');
+
+        $bothRates = $multiBoth->get('rates');
+        $this->assertCount(3, $bothRates);
+        $this->assertSame('JAKARTA', $bothRates[0]['origin']);
+        $this->assertSame('MATARAM', $bothRates[0]['destination']);
+        $this->assertEquals(25000.0, $bothRates[0]['total_cost']);
+
+        $this->assertSame('BANDUNG', $bothRates[1]['origin']);
+        $this->assertSame('KUPANG', $bothRates[1]['destination']);
+        $this->assertEquals(30000.0, $bothRates[1]['total_cost']);
+
+        $this->assertSame('JAKARTA', $bothRates[2]['origin']);
+        $this->assertSame('KUPANG', $bothRates[2]['destination']);
+        $this->assertEquals(40000.0, $bothRates[2]['total_cost']);
+    }
+
+    public function test_check_tariff_qty_multiplies_biaya_ongkir_uniformly_and_persists_in_history(): void
+    {
+        $karya = Expedition::create(['name' => 'KARYA MANDIRI', 'code' => 'KRY', 'is_active' => true]);
+        $rax = Expedition::create(['name' => 'RAX', 'code' => 'RAX', 'is_active' => true]);
+        $express21 = Expedition::create(['name' => '21 EXPRES', 'code' => '21EXP', 'is_active' => true]);
+        $jnt = Expedition::create(['name' => 'J&T CARGO', 'code' => 'JNT', 'is_active' => true]);
+
+        // Per koli: 150.000 × 11 Qty = 1.650.000
+        ExpeditionRateCard::create([
+            'expedition_id' => $karya->id,
+            'origin_depo' => 'BANDUNG',
+            'destination_city' => 'JAKARTA',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 150000,
+            'min_kg' => 0,
+            'pricing_type' => ExpeditionRateCard::PRICING_PER_COLLY,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '1',
+            'is_active' => true,
+        ]);
+
+        // Per kg: (20 KG × 2.000) × 11 Qty = 440.000
+        ExpeditionRateCard::create([
+            'expedition_id' => $rax->id,
+            'origin_depo' => 'BANDUNG',
+            'destination_city' => 'JAKARTA',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 2000,
+            'min_kg' => 3,
+            'pricing_type' => ExpeditionRateCard::PRICING_PER_KG,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '1-2',
+            'is_active' => true,
+        ]);
+
+        // Per kg: (20 KG × 5.000) × 11 Qty = 1.100.000
+        ExpeditionRateCard::create([
+            'expedition_id' => $express21->id,
+            'origin_depo' => 'BANDUNG',
+            'destination_city' => 'JAKARTA',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 5000,
+            'min_kg' => 1,
+            'pricing_type' => ExpeditionRateCard::PRICING_PER_KG,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '1-2',
+            'is_active' => true,
+        ]);
+
+        // Flat: 45.000 × 11 Qty = 495.000
+        ExpeditionRateCard::create([
+            'expedition_id' => $jnt->id,
+            'origin_depo' => 'BANDUNG',
+            'destination_city' => 'JAKARTA',
+            'service_type' => 'DARAT',
+            'rate_per_kg' => 45000,
+            'min_kg' => 0,
+            'pricing_type' => ExpeditionRateCard::PRICING_FLAT,
+            'insurance_rate_percent' => 0,
+            'sla_days' => '1-3',
+            'is_active' => true,
+        ]);
+
+        $component = Livewire::actingAs($this->user)
+            ->test(CheckTariff::class)
+            ->set('data.origin', ['BANDUNG'])
+            ->set('data.destination', ['JAKARTA'])
+            ->set('data.weight', 20)
+            ->set('data.qty', 11)
+            ->set('data.service', 'DARAT')
+            ->call('checkTariff')
+            ->assertSet('hasSearched', true)
+            ->assertSet('searchedWeight', 20.0)
+            ->assertSet('searchedQty', 11)
+            ->assertSee('20 KG')
+            ->assertSee('11 Qty')
+            ->assertSee('440.000')
+            ->assertSee('495.000')
+            ->assertSee('1.100.000')
+            ->assertSee('1.650.000');
+
+        $rates = $component->get('rates');
+        $this->assertCount(4, $rates);
+        $this->assertSame('RAX', $rates[0]['expedition']);
+        $this->assertEquals(40000.0, $rates[0]['base_ongkir']);
+        $this->assertEquals(440000.0, $rates[0]['total_cost']);
+        $this->assertSame('J&T CARGO', $rates[1]['expedition']);
+        $this->assertEquals(45000.0, $rates[1]['base_ongkir']);
+        $this->assertEquals(495000.0, $rates[1]['total_cost']);
+        $this->assertSame('21 EXPRES', $rates[2]['expedition']);
+        $this->assertEquals(1100000.0, $rates[2]['total_cost']);
+        $this->assertSame('KARYA MANDIRI', $rates[3]['expedition']);
+        $this->assertEquals(1650000.0, $rates[3]['total_cost']);
+        $this->assertStringContainsString('*Total Berat:* 20 KG', $component->get('aiInsights')['whatsapp_text']);
+        $this->assertStringContainsString('*Qty:* 11', $component->get('aiInsights')['whatsapp_text']);
+
+        $history = TariffSearchHistory::query()->latest('id')->first();
+        $this->assertNotNull($history);
+        $this->assertEquals(20.0, (float) $history->weight);
+        $this->assertSame(11, $history->qty);
+
+        Livewire::actingAs($this->user)
+            ->test(CheckTariff::class)
+            ->call('applyHistory', $history->id)
+            ->assertSet('data.weight', 20.0)
+            ->assertSet('data.qty', 11)
+            ->assertSet('searchedWeight', 20.0)
+            ->assertSet('searchedQty', 11)
+            ->assertSee('11 Qty')
+            ->assertSee('440.000')
+            ->assertSee('495.000');
     }
 
     /**
