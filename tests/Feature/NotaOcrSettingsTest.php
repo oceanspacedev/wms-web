@@ -14,12 +14,17 @@ use App\Services\NotaOcr\GeminiNotaExtractor;
 use App\Services\NotaOcr\NotaExtractor;
 use App\Services\NotaOcr\NotaOcrSettings;
 use Filament\Actions\Testing\TestAction;
+use Filament\Notifications\Notification;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
+use Psr\Http\Client\ClientInterface;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Tests\Support\FakeNotaExtractor;
@@ -122,6 +127,44 @@ class NotaOcrSettingsTest extends TestCase
         $this->assertFalse($settings->isAutoEnabled());
     }
 
+    public function test_saving_a_rejected_claude_key_shows_the_reason_not_the_raw_sdk_error(): void
+    {
+        $this->actingAs($this->admin());
+        $claude = fn (?string $apiKey) => new ClaudeNotaExtractor(
+            apiKey: $apiKey,
+            model: 'claude-opus-5-5',
+            transporter: $this->anthropicReturning(401, ['type' => 'error', 'error' => ['type' => 'authentication_error', 'message' => 'invalid x-api-key']]),
+        );
+        $this->app->bind(NotaExtractor::class, fn () => $claude(app(NotaOcrSettings::class)->apiKey()));
+
+        Livewire::test(NotaOcrSettingsPage::class)
+            ->fillForm(['provider' => 'claude', 'api_key' => 'sk-ant-salah'])
+            ->call('save')
+            ->assertHasNoFormErrors()
+            ->assertNotified(
+                Notification::make()
+                    ->title('Tersimpan, tapi gagal terhubung')
+                    ->body('Claude (401): invalid x-api-key')
+                    ->danger()
+                    ->persistent(),
+            );
+
+        $this->assertSame('sk-ant-salah', app(NotaOcrSettings::class)->apiKey());
+    }
+
+    public function test_a_reachable_claude_model_connects(): void
+    {
+        $extractor = new ClaudeNotaExtractor(
+            apiKey: 'sk-ant-benar',
+            model: 'claude-opus-5-5',
+            transporter: $this->anthropicReturning(200, ['type' => 'model', 'id' => 'claude-opus-5-5', 'display_name' => 'Claude Opus 5.5', 'created_at' => '2026-01-01T00:00:00Z']),
+        );
+
+        $extractor->testConnection();
+
+        $this->addToAssertionCount(1);
+    }
+
     public function test_switching_provider_in_the_form_loads_that_providers_model(): void
     {
         $this->actingAs($this->admin());
@@ -160,7 +203,12 @@ class NotaOcrSettingsTest extends TestCase
             ->assertSee('Perlu dicek')
             ->assertSee('filters%5Bnota_verification_status%5D%5Bvalue%5D=needs_review', escape: false);
 
-        $this->get(NotaOcrSettingsPage::getUrl())->assertOk()->assertSee('Provider AI');
+        // Statistik ikut dirender bersama halaman, bukan placeholder lazy yang lalu mendorong form turun.
+        $this->get(NotaOcrSettingsPage::getUrl())
+            ->assertOk()
+            ->assertSee('Provider AI')
+            ->assertSee('Perlu dicek')
+            ->assertDontSee('fi-loading-section', escape: false);
     }
 
     public function test_switching_the_feature_off_hides_the_button_and_stops_the_cron(): void
@@ -240,6 +288,25 @@ class NotaOcrSettingsTest extends TestCase
         Carbon::setTestNow(now()->addMinutes(10));
         $this->artisan('surat-jalan:verify-nota --scheduled')->assertSuccessful();
         $this->assertSame(1, $extractor->calls);
+    }
+
+    /**
+     * PSR-18 client tiruan untuk SDK Anthropic: tidak ada request yang keluar ke api.anthropic.com.
+     *
+     * @param  array<string, mixed>  $body
+     */
+    private function anthropicReturning(int $status, array $body): ClientInterface
+    {
+        return new class($status, $body) implements ClientInterface
+        {
+            /** @param  array<string, mixed>  $body */
+            public function __construct(private int $status, private array $body) {}
+
+            public function sendRequest(RequestInterface $request): ResponseInterface
+            {
+                return new Response($this->status, ['Content-Type' => 'application/json'], (string) json_encode($this->body));
+            }
+        };
     }
 
     private function useFakeExtractor(): FakeNotaExtractor

@@ -5,6 +5,7 @@ namespace App\Services\NotaOcr;
 use Anthropic\Client;
 use Anthropic\Core\Exceptions\AnthropicException;
 use Anthropic\Core\Exceptions\APIStatusException;
+use Psr\Http\Client\ClientInterface;
 
 /**
  * Claude lewat SDK resmi Anthropic, dengan structured output supaya jawabannya selalu JSON sesuai skema.
@@ -20,6 +21,8 @@ class ClaudeNotaExtractor implements NotaExtractor
         private readonly string $model,
         private readonly string $effort = 'medium',
         private readonly float $timeoutSeconds = 120,
+        /** Hanya untuk test: HTTP client pengganti supaya tidak ada request ke api.anthropic.com. */
+        private readonly ?ClientInterface $transporter = null,
     ) {}
 
     public function name(): string
@@ -37,7 +40,7 @@ class ClaudeNotaExtractor implements NotaExtractor
         try {
             $this->client()->models->retrieve($this->model);
         } catch (AnthropicException $exception) {
-            throw new NotaExtractionException("Claude: {$exception->getMessage()}", previous: $exception);
+            throw $this->failure($exception);
         }
     }
 
@@ -69,10 +72,8 @@ class ClaudeNotaExtractor implements NotaExtractor
 
         try {
             $message = $client->beta->messages->create(...$params);
-        } catch (APIStatusException $exception) {
-            throw new NotaExtractionException("Claude menolak permintaan ({$exception->getMessage()})", previous: $exception);
         } catch (AnthropicException $exception) {
-            throw new NotaExtractionException("Claude tidak bisa dihubungi ({$exception->getMessage()})", previous: $exception);
+            throw $this->failure($exception);
         }
 
         if ($message->stopReason === 'refusal') {
@@ -98,8 +99,26 @@ class ClaudeNotaExtractor implements NotaExtractor
         throw new NotaExtractionException('Jawaban Claude tidak berisi teks.');
     }
 
+    /**
+     * Pesan yang bisa dibaca admin: "Claude (401): invalid x-api-key", bukan judul exception SDK beserta body JSON-nya.
+     */
+    private function failure(AnthropicException $exception): NotaExtractionException
+    {
+        if ($exception instanceof APIStatusException) {
+            $reason = $exception->getAPIMessage() ?? 'permintaan ditolak';
+
+            return new NotaExtractionException("Claude ({$exception->status}): {$reason}", previous: $exception);
+        }
+
+        return new NotaExtractionException('Claude tidak bisa dihubungi. Periksa koneksi server ke api.anthropic.com.', previous: $exception);
+    }
+
     private function client(): Client
     {
-        return new Client(apiKey: $this->apiKey, requestOptions: ['timeout' => $this->timeoutSeconds, 'maxRetries' => 2]);
+        return new Client(apiKey: $this->apiKey, requestOptions: array_filter([
+            'timeout' => $this->timeoutSeconds,
+            'maxRetries' => 2,
+            'transporter' => $this->transporter,
+        ], fn (mixed $option): bool => $option !== null));
     }
 }
