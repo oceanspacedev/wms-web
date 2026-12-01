@@ -54,6 +54,7 @@ class TrackingOrdersTable
                     ->badge()
                     ->formatStateUsing(fn (TrackingOrder $record): string => DataPengirimanAction::tableIndicator($record)['label'])
                     ->color(fn (TrackingOrder $record): string => DataPengirimanAction::tableIndicator($record)['color'])
+                    ->description(fn (TrackingOrder $record): ?string => DataPengirimanAction::tableIndicator($record)['short'] ?? null)
                     ->tooltip(fn (TrackingOrder $record): string => DataPengirimanAction::tableIndicator($record)['text']),
 
                 TextColumn::make('alamat_dealer')

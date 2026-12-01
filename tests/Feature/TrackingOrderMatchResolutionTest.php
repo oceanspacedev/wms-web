@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Filament\Resources\CsaShipments\Pages\ListCsaShipments;
 use App\Filament\Resources\TrackingOrders\Pages\ListTrackingOrders;
+use App\Filament\Resources\TrackingOrders\Pages\ViewTrackingOrder;
 use App\Models\BadanUsaha;
 use App\Models\CsaShipment;
 use App\Models\TrackingOrder;
@@ -11,14 +12,17 @@ use App\Models\User;
 use App\Services\TrackingOrderShipmentSyncService;
 use Filament\Actions\Testing\TestAction;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
+use Tests\Support\ImportsCsaReports;
 use Tests\TestCase;
 
 class TrackingOrderMatchResolutionTest extends TestCase
 {
-    use RefreshDatabase;
+    use ImportsCsaReports, RefreshDatabase;
 
     protected function setUp(): void
     {
@@ -492,6 +496,384 @@ class TrackingOrderMatchResolutionTest extends TestCase
             ->assertSeeInOrder(['Semua', '1', 'Perlu ditindak', '0', 'Menunggu data', '1', 'Berpasangan', '0', 'Bukan CSA', '0']);
     }
 
+    /** @return array<string, array{bool}> */
+    public static function arrivalDirections(): array
+    {
+        return [
+            'penjualan masuk dulu' => [true],
+            'surat jalan masuk dulu' => [false],
+        ];
+    }
+
+    #[DataProvider('arrivalDirections')]
+    public function test_same_sj_across_two_badan_usaha_behaves_consistently_in_both_arrival_orders_and_preserves_original_data(bool $salesFirst): void
+    {
+        // Kasus 1: No SJ sama di dua badan usaha, dealer & nominal berbeda — otomatis terpasang tepat di kedua arah
+        $distinctNoSj = '2610008001';
+        $createDistinctOrders = fn (): array => [
+            TrackingOrder::create(['no_sj' => $distinctNoSj, 'nama_dealer' => 'Levi Cell', 'jumlah_value_nota' => 8175000, 'nama_penerima' => 'Siti', 'tanggal_pengiriman' => '2026-10-21']),
+            TrackingOrder::create(['no_sj' => $distinctNoSj, 'nama_dealer' => 'Pulsa Persada Perkasa', 'jumlah_value_nota' => 4027000, 'nama_penerima' => 'Budi', 'tanggal_pengiriman' => '2026-10-21']),
+        ];
+
+        if (! $salesFirst) {
+            [$orderMsi, $orderTop] = $createDistinctOrders();
+        }
+
+        $this->importCsaReport([[
+            'no_sj' => $distinctNoSj, 'badan_usaha' => 'PT. MEDIA SELULAR INDONESIA', 'target_sheet' => 'CIREBON',
+            'tujuan_dealer' => 'LEVI CELL', 'total_nominal_sj' => 7364865, 'tanggal_kirim' => '2026-10-20', 'nama_ekspedisi' => 'RAX',
+        ]]);
+        $this->importCsaReport([[
+            'no_sj' => $distinctNoSj, 'badan_usaha' => 'CV. TOP SELULAR', 'target_sheet' => 'CIREBON',
+            'tujuan_dealer' => 'PT. PULSA PERSADA PERKASA', 'total_nominal_sj' => 3627928, 'tanggal_kirim' => '2026-10-20',
+        ]]);
+
+        if ($salesFirst) {
+            [$orderMsi, $orderTop] = $createDistinctOrders();
+        }
+
+        $msiRow = CsaShipment::query()->where('no_sj', $distinctNoSj)->where('badan_usaha_id', $this->badanUsaha('MSI')->id)->sole();
+        $topRow = CsaShipment::query()->where('no_sj', $distinctNoSj)->where('badan_usaha_id', $this->badanUsaha('TOP')->id)->sole();
+
+        $this->assertSame($orderMsi->id, $msiRow->tracking_order_id);
+        $this->assertSame('RAX', $msiRow->nama_ekspedisi);
+        $this->assertSame(CsaShipment::STATUS_RECEIVED, $msiRow->status_pengiriman);
+        $this->assertSame($orderTop->id, $topRow->tracking_order_id);
+        $this->assertSame('INTERNAL', $topRow->nama_ekspedisi);
+        $this->assertSame($this->badanUsaha('MSI')->id, $orderMsi->refresh()->badan_usaha_id);
+        $this->assertSame($this->badanUsaha('TOP')->id, $orderTop->refresh()->badan_usaha_id);
+
+        // Kasus 2: No SJ, dealer, dan nominal sama di dua badan usaha; badan usaha kedua masuk belakangan
+        $sharedNoSj = '2610008002';
+        $createSharedOrder = fn (): TrackingOrder => TrackingOrder::create([
+            'no_sj' => $sharedNoSj, 'nama_dealer' => 'Abadi Jaya', 'jumlah_value_nota' => 1110000,
+            'alamat_dealer' => 'Jl. Abadi 10', 'nama_penerima' => 'Rina', 'tanggal_pengiriman' => '2026-10-21',
+        ]);
+
+        if (! $salesFirst) {
+            $sharedOrder = $createSharedOrder();
+        }
+
+        $this->importCsaReport([[
+            'no_sj' => $sharedNoSj, 'badan_usaha' => 'PT. MEDIA SELULAR INDONESIA', 'target_sheet' => 'CIREBON',
+            'tujuan_dealer' => 'TOKO ABADI JAYA', 'total_nominal_sj' => 1000000, 'tanggal_kirim' => '2026-10-20', 'nama_ekspedisi' => 'RAX',
+        ]]);
+
+        if ($salesFirst) {
+            $sharedOrder = $createSharedOrder();
+        }
+
+        $sharedMsi = CsaShipment::query()->where('no_sj', $sharedNoSj)->where('badan_usaha_id', $this->badanUsaha('MSI')->id)->sole();
+        $this->assertSame($sharedOrder->id, $sharedMsi->tracking_order_id);
+        $this->assertSame('RAX', $sharedMsi->nama_ekspedisi);
+        $this->assertSame('Jl. Abadi 10', $sharedMsi->alamat_kirim);
+        $this->assertSame(CsaShipment::STATUS_RECEIVED, $sharedMsi->status_pengiriman);
+        // Operator mengubah tanggal diterima: kepemilikan kolom berpindah ke operator
+        $sharedMsi->update(['tanggal_diterima' => '2026-10-25']);
+
+        // Laporan badan usaha kedua dengan No SJ, dealer, dan nominal sama masuk belakangan
+        $this->importCsaReport([[
+            'no_sj' => $sharedNoSj, 'badan_usaha' => 'CV. TOP SELULAR', 'target_sheet' => 'CIREBON',
+            'tujuan_dealer' => 'TOKO ABADI JAYA', 'total_nominal_sj' => 1000000, 'tanggal_kirim' => '2026-10-20', 'nama_ekspedisi' => 'J&T Express',
+        ]]);
+
+        $sharedMsi->refresh();
+        $sharedTop = CsaShipment::query()->where('no_sj', $sharedNoSj)->where('badan_usaha_id', $this->badanUsaha('TOP')->id)->sole();
+        $sharedOrder->refresh();
+
+        // Tautan otomatis lama dilepas tanpa kehilangan data asli maupun edit operator; tebakan badan usaha dibuang
+        $this->assertNull($sharedMsi->tracking_order_id);
+        $this->assertNull($sharedMsi->alamat_kirim);
+        $this->assertNull($sharedMsi->status_pengiriman);
+        $this->assertSame('RAX', $sharedMsi->nama_ekspedisi);
+        $this->assertSame('2026-10-25', $sharedMsi->tanggal_diterima?->toDateString());
+        $this->assertNull($sharedTop->tracking_order_id);
+        $this->assertSame('J&T Express', $sharedTop->nama_ekspedisi);
+        $this->assertNull($sharedOrder->badan_usaha_id);
+        $this->assertNull($sharedOrder->badan_usaha_source);
+        $this->assertSame(TrackingOrder::MATCH_NEEDS_CHECK, $sharedOrder->currentMatchStatus());
+    }
+
+    public function test_both_menus_explain_why_a_shared_sj_across_two_badan_usaha_needs_check_and_filter_it(): void
+    {
+        $msi = $this->shipment('2610008100', 'PT. MEDIA SELULAR INDONESIA', 'TOKO ABADI JAYA', '2026-10-20', 1500000);
+        $top = $this->shipment('2610008100', 'CV. TOP SELULAR', 'TOKO ABADI JAYA', '2026-10-20', 1500000);
+        $unrelated = $this->shipment('2610008199', 'PT. MEDIA SELULAR INDONESIA', 'TOKO LAIN', '2026-10-20', 500000);
+        $order = TrackingOrder::create([
+            'no_sj' => '2610008100', 'nama_dealer' => 'Abadi Jaya', 'jumlah_value_nota' => 1500000,
+            'nama_penerima' => 'Siti', 'tanggal_pengiriman' => '2026-10-21',
+        ]);
+
+        $admin = $this->admin();
+
+        Livewire::actingAs($admin)
+            ->test(ListTrackingOrders::class)
+            ->set('activeTab', 'perlu_ditindak')
+            ->assertCanSeeTableRecords([$order])
+            ->assertSee('No SJ di 2 badan usaha')
+            ->mountAction(TestAction::make('linkShipments')->table($order))
+            ->assertMountedActionModalSee([
+                'No SJ 2610008100 dipakai di 2 badan usaha',
+                'CV. TOP SELULAR dan PT. MEDIA SELULAR INDONESIA',
+                'cocok di lebih dari satu badan usaha',
+            ]);
+
+        Livewire::actingAs($admin)
+            ->test(ListCsaShipments::class)
+            ->assertActionHidden(TestAction::make('manageSuratJalan')->table($unrelated))
+            ->filterTable('pasangan_sj', 'perlu_dicek')
+            ->assertCanSeeTableRecords([$msi, $top])
+            ->assertCanNotSeeTableRecords([$unrelated])
+            ->assertActionVisible(TestAction::make('manageSuratJalan')->table($msi))
+            ->assertActionVisible(TestAction::make('manageSuratJalan')->table($top))
+            ->assertSee('Perlu dicek · Pasangan SJ')
+            ->mountAction(TestAction::make('manageSuratJalan')->table($top))
+            ->assertMountedActionModalSee([
+                'No SJ 2610008100 dipakai di 2 badan usaha',
+                'CV. TOP SELULAR dan PT. MEDIA SELULAR INDONESIA',
+                'Abadi Jaya',
+            ]);
+    }
+
+    public function test_operator_can_link_move_between_badan_usaha_unlink_and_unlock_from_data_pengiriman_without_losing_original_data(): void
+    {
+        $msi = $this->shipment('2610008200', 'PT. MEDIA SELULAR INDONESIA', 'TOKO ABADI JAYA', '2026-10-20', 1500000);
+        $msi->update(['nama_ekspedisi' => 'RAX']);
+        $top = $this->shipment('2610008200', 'CV. TOP SELULAR', 'TOKO ABADI JAYA', '2026-10-20', 1500000);
+        $top->update(['nama_ekspedisi' => 'J&T Express']);
+        $order = TrackingOrder::create([
+            'no_sj' => '2610008200', 'nama_dealer' => 'Abadi Jaya', 'jumlah_value_nota' => 1500000,
+            'alamat_dealer' => 'Jl. Merdeka 8', 'nama_penerima' => 'Siti', 'tanggal_pengiriman' => '2026-10-21',
+        ]);
+
+        $admin = $this->admin();
+
+        // 1. Tautkan dari menu Data Pengiriman ke MSI
+        Livewire::actingAs($admin)
+            ->test(ListCsaShipments::class)
+            ->callAction(TestAction::make('manageSuratJalan')->table($msi), data: ['choice' => (string) $order->id])
+            ->assertHasNoFormErrors()
+            ->assertNotified('Pasangan surat jalan disimpan');
+
+        $msi->refresh();
+        $order->refresh();
+        $this->assertSame($order->id, $msi->tracking_order_id);
+        $this->assertSame('RAX', $msi->nama_ekspedisi);
+        $this->assertSame('Jl. Merdeka 8', $msi->alamat_kirim);
+        $this->assertSame(CsaShipment::STATUS_RECEIVED, $msi->status_pengiriman);
+        $this->assertSame($this->badanUsaha('MSI')->id, $order->badan_usaha_id);
+        $this->assertSame(BadanUsaha::SOURCE_ADMIN, $order->badan_usaha_source);
+
+        // Operator mengubah tanggal diterima di MSI: nilai ini harus bertahan saat SJ dipindahkan ke TOP
+        $msi->update(['tanggal_diterima' => '2026-10-24']);
+
+        // 2. Pindahkan langsung dari MSI ke TOP dari menu Data Pengiriman (di baris TOP)
+        Livewire::actingAs($admin)
+            ->test(ListCsaShipments::class)
+            ->mountAction(TestAction::make('manageSuratJalan')->table($top))
+            ->assertMountedActionModalSee(['Pindahkan dari PT. MEDIA SELULAR INDONESIA ke baris ini', 'mengosongkan: alamat kirim, status pengiriman'])
+            ->fillForm(['choice' => (string) $order->id])
+            ->callMountedAction()
+            ->assertHasNoFormErrors()
+            ->assertNotified('Pasangan surat jalan disimpan');
+
+        $msi->refresh();
+        $top->refresh();
+        $order->refresh();
+        $this->assertNull($msi->tracking_order_id);
+        $this->assertNull($msi->alamat_kirim);
+        $this->assertNull($msi->status_pengiriman);
+        $this->assertSame('RAX', $msi->nama_ekspedisi);
+        $this->assertSame('2026-10-24', $msi->tanggal_diterima?->toDateString());
+        $this->assertSame($order->id, $top->tracking_order_id);
+        $this->assertSame('J&T Express', $top->nama_ekspedisi);
+        $this->assertSame('Jl. Merdeka 8', $top->alamat_kirim);
+        $this->assertSame('2026-10-21', $top->tanggal_diterima?->toDateString());
+        $this->assertSame($this->badanUsaha('TOP')->id, $order->badan_usaha_id);
+        $this->assertSame(BadanUsaha::SOURCE_ADMIN, $order->badan_usaha_source);
+
+        // 3. Lepas tautan dari menu Data Pengiriman
+        Livewire::actingAs($admin)
+            ->test(ListCsaShipments::class)
+            ->callAction(TestAction::make('manageSuratJalan')->table($top), data: ['choice' => 'unlink'])
+            ->assertHasNoFormErrors()
+            ->assertNotified('Tautan surat jalan dilepas');
+
+        $top->refresh();
+        $this->assertNull($top->tracking_order_id);
+        $this->assertNull($top->alamat_kirim);
+        $this->assertNull($top->tanggal_diterima);
+        $this->assertSame('J&T Express', $top->nama_ekspedisi);
+        $this->assertNotNull($order->refresh()->pair_locked_at);
+
+        // 4. Tautkan lagi lalu kembalikan ke otomatis dari menu Data Pengiriman
+        Livewire::actingAs($admin)
+            ->test(ListCsaShipments::class)
+            ->callAction(TestAction::make('manageSuratJalan')->table($top), data: ['choice' => (string) $order->id])
+            ->callAction(TestAction::make('manageSuratJalan')->table($top), data: ['choice' => 'unlock'])
+            ->assertNotified('Pasangan surat jalan dikembalikan ke otomatis');
+
+        $this->assertNull($order->refresh()->pair_locked_at);
+        // Karena badan usaha surat jalan sudah diketahui TOP, pencocokan otomatis menautkannya kembali ke TOP
+        $this->assertSame($order->id, $top->refresh()->tracking_order_id);
+        $this->assertSame(CsaShipment::LINK_AUTO, $top->link_source);
+    }
+
+    public function test_operator_can_switch_badan_usaha_from_surat_jalan_menu_and_view_page_without_losing_original_data(): void
+    {
+        $msi = $this->shipment('2610008300', 'PT. MEDIA SELULAR INDONESIA', 'TOKO ABADI JAYA', '2026-10-20', 1500000);
+        $msi->update(['nama_ekspedisi' => 'RAX']);
+        $top = $this->shipment('2610008300', 'CV. TOP SELULAR', 'TOKO ABADI JAYA', '2026-10-20', 1500000);
+        $top->update(['nama_ekspedisi' => 'J&T Express']);
+
+        $order = TrackingOrder::create([
+            'no_sj' => '2610008300', 'nama_dealer' => 'Abadi Jaya', 'jumlah_value_nota' => 1500000,
+            'alamat_dealer' => 'Jl. Sudirman 1', 'nama_penerima' => 'Siti', 'tanggal_pengiriman' => '2026-10-21',
+        ]);
+        $admin = $this->admin();
+
+        // Memilih dua badan usaha sekaligus tetap ditolak tanpa mengubah database
+        Livewire::actingAs($admin)
+            ->test(ListTrackingOrders::class)
+            ->callAction(TestAction::make('linkShipments')->table($order), data: ['shipment_ids' => [$msi->id, $top->id]])
+            ->assertNotified('Pasangan belum diubah');
+
+        $this->assertNull($msi->refresh()->tracking_order_id);
+        $this->assertNull($top->refresh()->tracking_order_id);
+
+        // Tautkan ke MSI lalu pindahkan langsung ke TOP dari halaman detail Surat Jalan (ViewTrackingOrder)
+        app(TrackingOrderShipmentSyncService::class)->link($order, collect([$msi]), $admin);
+        $this->assertSame($this->badanUsaha('MSI')->id, $order->refresh()->badan_usaha_id);
+
+        Livewire::actingAs($admin)
+            ->test(ViewTrackingOrder::class, ['record' => $order->getRouteKey()])
+            ->mountAction('linkShipments')
+            ->assertMountedActionModalSee(['Saat ini tertaut ke PT. MEDIA SELULAR INDONESIA', 'Memilih baris dari badan usaha lain akan mengganti tautan lama'])
+            ->fillForm(['shipment_ids' => [$top->id]])
+            ->callMountedAction()
+            ->assertHasNoFormErrors();
+
+        $msi->refresh();
+        $top->refresh();
+        $order->refresh();
+        $this->assertNull($msi->tracking_order_id);
+        $this->assertNull($msi->alamat_kirim);
+        $this->assertSame('RAX', $msi->nama_ekspedisi);
+        $this->assertSame($order->id, $top->tracking_order_id);
+        $this->assertSame('J&T Express', $top->nama_ekspedisi);
+        $this->assertSame('Jl. Sudirman 1', $top->alamat_kirim);
+        $this->assertSame($this->badanUsaha('TOP')->id, $order->badan_usaha_id);
+
+        // Pilihan asli kurir di aplikasi (SOURCE_APP) tidak ditimpa saat admin memindahkan tautan ke badan usaha lain
+        $appOrder = TrackingOrder::create([
+            'no_sj' => '2610008301', 'nama_dealer' => 'Toko App', 'jumlah_value_nota' => 1000000,
+            'badan_usaha_id' => $this->badanUsaha('MSI')->id, 'badan_usaha_source' => BadanUsaha::SOURCE_APP,
+        ]);
+        $topOther = $this->shipment('2610008301', 'CV. TOP SELULAR', 'TOKO APP', '2026-10-20', 1000000);
+        app(TrackingOrderShipmentSyncService::class)->link($appOrder, collect([$topOther]), $admin, replaceOtherBadanUsaha: true);
+
+        $this->assertSame($this->badanUsaha('MSI')->id, $appOrder->refresh()->badan_usaha_id);
+        $this->assertSame(BadanUsaha::SOURCE_APP, $appOrder->badan_usaha_source);
+    }
+
+    public function test_unlink_clears_stale_auto_guessed_badan_usaha_but_keeps_courier_input(): void
+    {
+        $msi = $this->shipment('2610008400', 'PT. MEDIA SELULAR INDONESIA', 'TOKO ABADI JAYA', '2026-10-20', 1500000);
+        $autoOrder = TrackingOrder::create(['no_sj' => '2610008400', 'nama_dealer' => 'Abadi Jaya', 'jumlah_value_nota' => 1500000]);
+        $this->assertSame(BadanUsaha::SOURCE_CSA_MATCH, $autoOrder->badan_usaha_source);
+
+        app(TrackingOrderShipmentSyncService::class)->unlink($autoOrder, collect([$msi]), $this->admin());
+
+        $this->assertNull($autoOrder->refresh()->badan_usaha_id);
+        $this->assertNull($autoOrder->badan_usaha_source);
+
+        $top = $this->shipment('2610008401', 'CV. TOP SELULAR', 'TOKO ABADI JAYA', '2026-10-20', 1500000);
+        $appOrder = TrackingOrder::create([
+            'no_sj' => '2610008401', 'nama_dealer' => 'Abadi Jaya', 'jumlah_value_nota' => 1500000,
+            'badan_usaha_id' => $this->badanUsaha('TOP')->id, 'badan_usaha_source' => BadanUsaha::SOURCE_APP,
+        ]);
+
+        app(TrackingOrderShipmentSyncService::class)->unlink($appOrder, collect([$top]), $this->admin());
+
+        $this->assertSame($this->badanUsaha('TOP')->id, $appOrder->refresh()->badan_usaha_id);
+        $this->assertSame(BadanUsaha::SOURCE_APP, $appOrder->badan_usaha_source);
+    }
+
+    public function test_concurrent_pair_change_is_rejected_and_cross_branch_move_is_blocked_for_branch_operator(): void
+    {
+        $shipment = $this->shipment('2610008500', 'PT. MEDIA SELULAR INDONESIA', 'TOKO ABADI JAYA', '2026-10-20', 1500000);
+        $first = TrackingOrder::create(['no_sj' => '2610008500', 'nama_dealer' => 'Abadi Jaya', 'jumlah_value_nota' => 1500000]);
+        $second = TrackingOrder::create(['no_sj' => '2610008500', 'nama_dealer' => 'Abadi Jaya', 'jumlah_value_nota' => 1500000]);
+        $admin = $this->admin();
+
+        // Operator A membuka modal saat baris belum tertaut; Operator B lebih dulu menautkannya ke $first
+        $session = Livewire::actingAs($admin)
+            ->test(ListCsaShipments::class)
+            ->mountAction(TestAction::make('manageSuratJalan')->table($shipment));
+
+        app(TrackingOrderShipmentSyncService::class)->link($first, collect([$shipment]), $admin);
+
+        $session
+            ->fillForm(['choice' => (string) $second->id])
+            ->callMountedAction()
+            ->assertNotified('Pasangan belum diubah');
+
+        $this->assertSame($first->id, $shipment->refresh()->tracking_order_id);
+
+        // Perlindungan perubahan bersamaan yang sama juga berlaku dari menu Surat Jalan
+        $third = TrackingOrder::create(['no_sj' => '2610008500', 'nama_dealer' => 'Abadi Jaya', 'jumlah_value_nota' => 1500000]);
+        $sjSession = Livewire::actingAs($admin)
+            ->test(ListTrackingOrders::class)
+            ->mountAction(TestAction::make('linkShipments')->table($second));
+
+        app(TrackingOrderShipmentSyncService::class)->link($third, collect([$shipment]), $admin);
+
+        $sjSession
+            ->fillForm(['shipment_ids' => [$shipment->id]])
+            ->callMountedAction()
+            ->assertNotified('Pasangan belum diubah');
+
+        $this->assertSame($third->id, $shipment->refresh()->tracking_order_id);
+
+        // Admin cabang CIREBON tidak boleh memindahkan SJ yang tertaut ke badan usaha lain di cabang BANDUNG
+        $bandungMsi = $this->shipment('2610008501', 'PT. MEDIA SELULAR INDONESIA', 'DEALER RAHASIA BANDUNG', '2026-10-20', 1500000);
+        $bandungMsi->update(['target_sheet' => 'BANDUNG']);
+        $cirebonTop = $this->shipment('2610008501', 'CV. TOP SELULAR', 'DEALER CIREBON', '2026-10-20', 1500000);
+
+        $branchOperator = User::factory()->create(['cabang' => 'CIREBON']);
+        foreach (['ViewAny:CsaShipment', 'Update:CsaShipment', 'ViewAny:TrackingOrder', 'Update:TrackingOrder'] as $permission) {
+            $branchOperator->givePermissionTo(Permission::findOrCreate($permission, 'web'));
+        }
+
+        $branchOrder = TrackingOrder::create(['user_id' => $branchOperator->id, 'no_sj' => '2610008501', 'nama_dealer' => 'Dealer Nota']);
+        app(TrackingOrderShipmentSyncService::class)->link($branchOrder, collect([$bandungMsi]), $admin);
+
+        Livewire::actingAs($branchOperator)
+            ->test(ListCsaShipments::class)
+            ->mountAction(TestAction::make('manageSuratJalan')->table($cirebonTop))
+            ->assertMountedActionModalSee(['No SJ 2610008501 dipakai di 2 badan usaha (termasuk cabang lain)', 'Pasangan badan usaha lain di cabang lain perlu dipindahkan oleh admin pusat.'])
+            ->assertMountedActionModalDontSee('DEALER RAHASIA BANDUNG');
+
+        $this->expectException(ValidationException::class);
+        app(TrackingOrderShipmentSyncService::class)->link($branchOrder, collect([$cirebonTop]), $branchOperator, replaceOtherBadanUsaha: true);
+    }
+
+    public function test_partial_twin_is_not_stolen_by_another_unlocked_surat_jalan(): void
+    {
+        $csa = $this->shipment('2610008600', 'PT. MEDIA SELULAR INDONESIA', 'TOKO ABADI JAYA', '2026-10-20', 1000000);
+        $sheet = $this->shipment('2610008600', 'PT. MEDIA SELULAR INDONESIA', 'TOKO ABADI JAYA', '2026-10-20', 1110000);
+        $sheet->update(['source' => CsaShipment::SOURCE_SPREADSHEET]);
+
+        $lockedOrder = TrackingOrder::create(['no_sj' => '2610008600', 'nama_dealer' => 'Nama Nota Lain', 'jumlah_value_nota' => 1110000]);
+        app(TrackingOrderShipmentSyncService::class)->link($lockedOrder, collect([$csa]), $this->admin());
+
+        $unlockedOrder = TrackingOrder::create(['no_sj' => '2610008600', 'nama_dealer' => 'Abadi Jaya', 'jumlah_value_nota' => 1110000]);
+
+        $this->assertSame($lockedOrder->id, $csa->refresh()->tracking_order_id);
+        $this->assertNull($sheet->refresh()->tracking_order_id);
+        $this->assertSame(TrackingOrder::MATCH_NEEDS_CHECK, $unlockedOrder->currentMatchStatus());
+    }
+
     private function shipment(string $noSj, string $badanUsaha, string $dealer, string $tanggalKirim, float $nominal = 0): CsaShipment
     {
         return CsaShipment::create([
@@ -515,7 +897,7 @@ class TrackingOrderMatchResolutionTest extends TestCase
     {
         $role = Role::findOrCreate('super_admin', 'web');
 
-        foreach (['Update:CsaShipment', 'ViewAny:TrackingOrder', 'View:TrackingOrder', 'Update:TrackingOrder', 'Create:CsaShipment'] as $permission) {
+        foreach (['ViewAny:CsaShipment', 'Update:CsaShipment', 'ViewAny:TrackingOrder', 'View:TrackingOrder', 'Update:TrackingOrder', 'Create:CsaShipment'] as $permission) {
             $role->givePermissionTo(Permission::findOrCreate($permission, 'web'));
         }
 

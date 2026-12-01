@@ -557,11 +557,17 @@ class CsaExcelParserService
 
         $depo = trim($this->cell($cells, $map, 'depo'));
         $targetSheet = $depo !== '' ? $depo : $sheetName;
-        $key = $targetSheet.'|'.($noSj !== '' ? $noSj : $noResi);
+        $badanUsaha = trim($this->cell($cells, $map, 'badan_usaha')) ?: null;
+        $identifier = $noSj !== '' ? $noSj : $noResi;
 
-        if ($key === $targetSheet.'|') {
+        if ($identifier === '') {
             return;
         }
+
+        // No SJ hanya unik di dalam satu badan usaha; pisahkan baris dengan No SJ sama di badan usaha berbeda.
+        $buId = $badanUsaha !== null ? app(BadanUsahaResolver::class)->resolveId($badanUsaha) : null;
+        $buKey = $buId !== null ? '#'.$buId : BadanUsahaResolver::compact($badanUsaha);
+        $key = $targetSheet.'|'.$identifier.'|'.$buKey;
 
         $qty = (int) ($this->cell($cells, $map, 'qty_unit') !== '' ? $this->cell($cells, $map, 'qty_unit') : 0);
         $koli = (int) ($this->cell($cells, $map, 'qty_koli') !== '' ? $this->cell($cells, $map, 'qty_koli') : 0);
@@ -570,10 +576,10 @@ class CsaExcelParserService
         $biaya = $this->cell($cells, $map, 'biaya_kirim');
 
         if (! isset($grouped[$key])) {
-            $grouped[$key] = $this->blankShipment($noSj !== '' ? $noSj : $noResi, $noSj, [
+            $grouped[$key] = $this->blankShipment($identifier, $noSj, [
                 'tanggal_order' => $this->excelDateToDateString($this->cell($cells, $map, 'tanggal_order')),
                 'tanggal_kirim' => $this->excelDateToDateString($this->cell($cells, $map, 'tanggal_kirim')),
-                'badan_usaha' => trim($this->cell($cells, $map, 'badan_usaha')) ?: null,
+                'badan_usaha' => $badanUsaha,
                 'kode_gudang' => $targetSheet,
                 'nama_gudang' => $targetSheet,
                 'target_sheet' => $targetSheet,

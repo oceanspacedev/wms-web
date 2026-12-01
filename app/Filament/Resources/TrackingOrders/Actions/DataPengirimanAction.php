@@ -10,7 +10,11 @@ use App\Models\User;
 use App\Services\TrackingOrderPairComparison;
 use Filament\Actions\Action;
 use Filament\Infolists\Components\TextEntry;
+use Filament\Schemas\Components\Component;
+use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
+use Filament\Support\Enums\Size;
+use Filament\Support\Enums\Width;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
@@ -30,12 +34,14 @@ class DataPengirimanAction
             ->visible(fn (TrackingOrder $record): bool => self::canView()
                 && ($record->match_status ?? $record->currentMatchStatus()) === TrackingOrder::MATCH_MATCHED)
             ->slideOver()
+            ->modalWidth(Width::TwoExtraLarge)
             ->modalHeading(fn (TrackingOrder $record): string => "Data Pengiriman SJ {$record->no_sj}")
-            ->modalDescription('Data resmi pasangan surat jalan ini. Ubah datanya di menu Data Pengiriman.')
+            ->modalDescription(fn (TrackingOrder $record): string => TrackingOrderPairComparison::sharedIssuerExplanation($record->no_sj, self::user())
+                ?? 'Data resmi pasangan surat jalan ini. Ubah datanya di menu Data Pengiriman.')
             ->modalSubmitAction(false)
             ->modalCancelActionLabel('Tutup')
             ->schema(fn (TrackingOrder $record): array => self::shipments($record)
-                ->map(fn (CsaShipment $shipment): Section => self::shipmentSection($shipment, $record))
+                ->flatMap(fn (CsaShipment $shipment): array => self::shipmentBlocks($shipment, $record))
                 ->whenEmpty(fn (Collection $sections): Collection => $sections->push(
                     Section::make('Tidak ada yang bisa ditampilkan')
                         ->description('Data Pengiriman pasangannya ada di cabang lain yang tidak bisa diakses akun ini.'),
@@ -54,15 +60,28 @@ class DataPengirimanAction
         $user = self::user();
         $query->withMatchStatus();
 
-        return $user !== null && self::canView()
-            ? $query->with(['badanUsaha', 'linkedShipments' => fn ($rows) => $rows->visibleTo($user)])
-            : $query;
+        if ($user === null || ! self::canView()) {
+            return $query;
+        }
+
+        return $query
+            ->with([
+                'badanUsaha',
+                'linkedShipments' => fn ($rows) => $rows->visibleTo($user),
+                'sameNoSjShipments' => fn ($rows) => $rows
+                    ->select(['id', 'no_sj', 'source', 'badan_usaha', 'badan_usaha_id', 'target_sheet', 'tujuan_dealer', 'total_nominal_sj', 'tracking_order_id', 'link_source'])
+                    ->with('badanUsaha:id,kode,nama'),
+            ])
+            ->withCount([
+                'sameNoSjOrders as same_no_sj_orders_count' => fn (Builder $orders): Builder => $orders->whereNull('bukan_csa_at'),
+            ]);
     }
 
     /**
      * Bila ada beberapa baris pengiriman, tampilkan selisih yang masih perlu perhatian terlebih dahulu.
+     * Untuk status "Perlu dicek", tampilkan alasan spesifik agar operator langsung tahu apa yang harus diperiksa.
      *
-     * @return array{color: string, label: string, text: string}
+     * @return array{color: string, label: string, text: string, short?: ?string}
      */
     public static function tableIndicator(TrackingOrder $order): array
     {
@@ -71,7 +90,20 @@ class DataPengirimanAction
             'color' => $status === TrackingOrder::MATCH_MATCHED ? 'gray' : TrackingOrder::MATCH_COLORS[$status],
             'label' => TrackingOrder::MATCH_LABELS[$status],
             'text' => TrackingOrder::MATCH_DESCRIPTIONS[$status],
+            'short' => null,
         ];
+
+        if ($status === TrackingOrder::MATCH_NEEDS_CHECK && $order->relationLoaded('sameNoSjShipments')) {
+            $details = app(TrackingOrderPairComparison::class)->needsCheckDetails(
+                $order,
+                $order->sameNoSjShipments,
+                max(1, (int) ($order->same_no_sj_orders_count ?? 1)),
+                self::user(),
+            );
+
+            return [...$indicator, 'text' => $details['text'], 'short' => $details['short']];
+        }
+
         if ($status !== TrackingOrder::MATCH_MATCHED || ! $order->relationLoaded('linkedShipments')) {
             return $indicator;
         }
@@ -96,28 +128,49 @@ class DataPengirimanAction
             ->when(filled($cabang), fn (Collection $shipments): Collection => $shipments->where('target_sheet', $cabang)->values());
     }
 
-    private static function shipmentSection(CsaShipment $shipment, TrackingOrder $order): Section
+    /**
+     * @return list<Component>
+     */
+    private static function shipmentBlocks(CsaShipment $shipment, TrackingOrder $order): array
     {
         $key = "pengiriman_{$shipment->id}";
         $date = fn ($value): ?string => $value?->translatedFormat('d M Y');
 
-        return Section::make(collect([$shipment->target_sheet, $shipment->badan_usaha])->filter()->implode(' · '))
-            ->description('Sumber: '.(CsaShipment::SOURCE_LABELS[$shipment->source] ?? $shipment->source))
-            ->columns(2)
-            ->schema([
-                // Kolom kunci dulu: langsung kelihatan pasangan ini sinkron atau ada yang salah
-                ...PairComparisonEntries::make($order, $shipment, $key),
-                TextEntry::make("{$key}_kirim")->label('Tanggal kirim')->state($date($shipment->tanggal_kirim))->placeholder('-'),
-                TextEntry::make("{$key}_ekspedisi")->label('Ekspedisi')->state($shipment->nama_ekspedisi)->placeholder('-'),
-                TextEntry::make("{$key}_resi")->label('No resi / AWB')->state($shipment->no_resi_awb)->placeholder('-'),
-                TextEntry::make("{$key}_status")->label('Status pengiriman')->state($shipment->status_pengiriman)->placeholder('Belum diisi')->badge(),
-                TextEntry::make("{$key}_buka")
-                    ->label('Data Pengiriman')
-                    ->state('Buka di menu Data Pengiriman')
-                    ->icon(Heroicon::OutlinedArrowTopRightOnSquare)
-                    ->url(CsaShipmentResource::getUrl('index', ['search' => $shipment->no_sj]))
-                    ->openUrlInNewTab(),
-            ]);
+        return [
+            PairComparisonEntries::statusCallout($order, $shipment),
+
+            Section::make(collect([$shipment->target_sheet, $shipment->badan_usaha])->filter()->implode(' · '))
+                ->description('Sumber: '.(CsaShipment::SOURCE_LABELS[$shipment->source] ?? $shipment->source))
+                ->icon(Heroicon::OutlinedTruck)
+                ->compact()
+                ->headerActions([
+                    Action::make("{$key}_buka")
+                        ->label('Buka di Data Pengiriman')
+                        ->icon(Heroicon::OutlinedArrowTopRightOnSquare)
+                        ->url(CsaShipmentResource::getUrl('index', ['search' => $shipment->no_sj]))
+                        ->openUrlInNewTab()
+                        ->link()
+                        ->size(Size::Small),
+                ])
+                ->schema([
+                    Grid::make(['default' => 1, 'sm' => 2])
+                        ->schema([
+                            TextEntry::make("{$key}_kirim")->label('Tanggal kirim')->state($date($shipment->tanggal_kirim))->placeholder('-'),
+                            TextEntry::make("{$key}_status")->label('Status pengiriman')->state($shipment->status_pengiriman)->placeholder('Belum diisi')->badge(),
+                            TextEntry::make("{$key}_ekspedisi")->label('Ekspedisi')->state($shipment->nama_ekspedisi)->placeholder('-'),
+                            TextEntry::make("{$key}_resi")->label('No resi / AWB')->state($shipment->no_resi_awb)->placeholder('-')->copyable(filled($shipment->no_resi_awb)),
+                        ]),
+                ]),
+
+            Section::make('Perbandingan data kunci')
+                ->description('Isian Surat Jalan dibandingkan dengan baris Data Pengiriman ini.')
+                ->icon(Heroicon::OutlinedCheckBadge)
+                ->compact()
+                ->secondary()
+                ->schema([
+                    PairComparisonEntries::fieldsGrid($order, $shipment, $key),
+                ]),
+        ];
     }
 
     private static function user(): ?User

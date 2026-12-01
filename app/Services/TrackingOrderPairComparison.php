@@ -5,7 +5,9 @@ namespace App\Services;
 use App\Models\BadanUsaha;
 use App\Models\CsaShipment;
 use App\Models\TrackingOrder;
+use App\Models\User;
 use Carbon\CarbonInterface;
+use Illuminate\Support\Collection;
 
 /**
  * Bandingkan kolom kunci satu pasangan Surat Jalan dan Data Pengiriman berdampingan, supaya orang bisa langsung
@@ -51,6 +53,390 @@ class TrackingOrderPairComparison
             $this->dateRow('tanggal_nota', 'Tanggal nota / order', $order->tanggal_nota, $shipment->tanggal_order),
             $this->tanggalDiterima($order, $shipment),
         ];
+    }
+
+    /**
+     * Penjelasan bila No SJ dipakai oleh lebih dari satu badan usaha di Data Pengiriman.
+     *
+     * @param  Collection<int, CsaShipment>|null  $sameNoSjShipments
+     */
+    public static function sharedIssuerExplanation(?string $noSj, ?User $user = null, ?Collection $sameNoSjShipments = null): ?string
+    {
+        if (blank($noSj)) {
+            return null;
+        }
+
+        $rows = $sameNoSjShipments ?? CsaShipment::query()
+            ->ledger()
+            ->where('no_sj', $noSj)
+            ->with('badanUsaha:id,kode,nama')
+            ->get(['id', 'no_sj', 'badan_usaha', 'badan_usaha_id', 'target_sheet']);
+
+        $issuers = self::issuerNames($rows);
+        if (count($issuers) < 2) {
+            return null;
+        }
+
+        $branch = $user?->cabangScope();
+        $hasOutsideBranch = $branch !== null && $rows->contains(fn (CsaShipment $row): bool => $row->target_sheet !== $branch);
+        $branchNote = $hasOutsideBranch ? ' (termasuk cabang lain)' : '';
+
+        return "No SJ {$noSj} dipakai di ".count($issuers)." badan usaha{$branchNote}: ".self::joinList($issuers)
+            .'. Cocokkan badan usaha, dealer, dan nominal dengan foto nota sebelum menautkan atau mengubah pasangan.';
+    }
+
+    /**
+     * Alasan spesifik mengapa surat jalan berstatus "Perlu dicek" di menu Surat Jalan.
+     *
+     * @param  Collection<int, CsaShipment>  $sameNoSjShipments
+     * @return array{short: string, text: string}
+     */
+    public function needsCheckDetails(TrackingOrder $order, Collection $sameNoSjShipments, int $sameNoSjOrdersCount = 1, ?User $user = null): array
+    {
+        $issuers = self::issuerNames($sameNoSjShipments);
+        $branch = $user?->cabangScope();
+        $hasOutsideBranch = $branch !== null && $sameNoSjShipments->contains(fn (CsaShipment $row): bool => $row->target_sheet !== $branch);
+        $knownBadanUsahaId = $order->badan_usaha_source === BadanUsaha::SOURCE_CSA_MATCH ? null : $order->badan_usaha_id;
+        $orderIssuerName = $order->badanUsaha?->nama;
+
+        if (count($issuers) >= 2) {
+            $count = count($issuers);
+            $branchNote = $hasOutsideBranch ? ' (termasuk cabang lain)' : '';
+            $prefix = "No SJ {$order->no_sj} dipakai di {$count} badan usaha{$branchNote}: ".self::joinList($issuers).'.';
+
+            if ($order->pair_locked_at !== null) {
+                return [
+                    'short' => "No SJ di {$count} badan usaha · dikunci",
+                    'text' => "{$prefix} Tautan surat jalan ini pernah dilepas atau dikunci admin sehingga tidak ditautkan otomatis.",
+                ];
+            }
+
+            if ($knownBadanUsahaId === null) {
+                $matchingIssuers = $sameNoSjShipments
+                    ->filter(fn (CsaShipment $row): bool => TrackingOrderShipmentSyncService::isFullMatch($order, $row, null))
+                    ->pluck('badan_usaha_id')
+                    ->filter()
+                    ->unique();
+
+                if ($matchingIssuers->count() >= 2) {
+                    return [
+                        'short' => "No SJ di {$count} badan usaha",
+                        'text' => "{$prefix} Badan usaha surat jalan belum diketahui, sementara dealer dan nominal cocok di lebih dari satu badan usaha. Periksa kop foto nota lalu pilih pasangan yang benar.",
+                    ];
+                }
+
+                if ($sameNoSjOrdersCount > 1 && $matchingIssuers->count() === 1) {
+                    return [
+                        'short' => "No SJ di {$count} badan usaha",
+                        'text' => "{$prefix} Ada {$sameNoSjOrdersCount} surat jalan dengan nomor ini. Periksa foto nota dan bukti terima lalu tautkan pasangan yang benar.",
+                    ];
+                }
+
+                return [
+                    'short' => "No SJ di {$count} badan usaha",
+                    'text' => "{$prefix} Badan usaha surat jalan belum diketahui dan data pembanding (dealer/nominal) belum cocok otomatis. Periksa foto nota lalu pilih pasangan yang benar.",
+                ];
+            }
+
+            $sameIssuerRows = $sameNoSjShipments->where('badan_usaha_id', $knownBadanUsahaId)->values();
+            if ($sameIssuerRows->isEmpty()) {
+                return [
+                    'short' => "No SJ di {$count} badan usaha · beda BU",
+                    'text' => "{$prefix} Data Pengiriman untuk {$orderIssuerName} belum ditemukan — kemungkinan laporannya belum di-upload, atau badan usaha / No SJ surat jalan keliru.",
+                ];
+            }
+
+            $detail = $this->singleIssuerReason($order, $sameIssuerRows, $sameNoSjOrdersCount, $branch);
+
+            return [
+                'short' => "No SJ di {$count} badan usaha",
+                'text' => "{$prefix} {$detail['text']}",
+            ];
+        }
+
+        if ($knownBadanUsahaId !== null && $sameNoSjShipments->isNotEmpty()
+            && ! $sameNoSjShipments->contains(fn (CsaShipment $row): bool => $row->badan_usaha_id === $knownBadanUsahaId)) {
+            if ($sameNoSjShipments->every(fn (CsaShipment $row): bool => $row->badan_usaha_id === null)) {
+                return [
+                    'short' => 'Badan usaha belum dikenal',
+                    'text' => "No SJ {$order->no_sj} ada di Data Pengiriman, tetapi ejaan badan usahanya belum dikenal master. Tambahkan alias di master Badan Usaha atau tautkan manual setelah mengecek foto nota.",
+                ];
+            }
+
+            $otherNames = $issuers !== [] ? self::joinList($issuers) : 'badan usaha lain';
+
+            return [
+                'short' => 'Beda badan usaha',
+                'text' => "No SJ {$order->no_sj} di Data Pengiriman baru tercatat atas {$otherNames}, berbeda dengan badan usaha surat jalan ({$orderIssuerName}). Kemungkinan laporan {$orderIssuerName} belum di-upload, atau badan usaha / No SJ surat jalan keliru.",
+            ];
+        }
+
+        if ($order->pair_locked_at !== null) {
+            return [
+                'short' => 'Tautan dikunci admin',
+                'text' => 'Tautan surat jalan ini pernah dilepas atau dikunci admin sehingga tidak ditautkan otomatis. Tautkan secara manual atau kembalikan ke otomatis.',
+            ];
+        }
+
+        return $this->singleIssuerReason($order, $sameNoSjShipments, $sameNoSjOrdersCount, $branch);
+    }
+
+    /**
+     * Alasan spesifik mengapa baris Data Pengiriman perlu dicek atau diperhatikan saat mengatur pasangan SJ.
+     *
+     * @param  Collection<int, TrackingOrder>  $sameNoSjOrders
+     * @param  Collection<int, CsaShipment>  $sameNoSjShipments
+     * @return array{short: string, text: string}
+     */
+    public function shipmentNeedsCheckDetails(CsaShipment $shipment, Collection $sameNoSjOrders, Collection $sameNoSjShipments, ?User $user = null): array
+    {
+        $issuers = self::issuerNames($sameNoSjShipments);
+        $branch = $user?->cabangScope();
+        $hasOutsideBranch = $branch !== null && $sameNoSjShipments->contains(fn (CsaShipment $row): bool => $row->target_sheet !== $branch);
+        $unpairedOrders = $sameNoSjOrders->filter(fn (TrackingOrder $order): bool => $order->linkedShipments->isEmpty())->values();
+
+        if (count($issuers) >= 2) {
+            $count = count($issuers);
+            $branchNote = $hasOutsideBranch ? ' (termasuk cabang lain)' : '';
+            $prefix = "No SJ {$shipment->no_sj} dipakai di {$count} badan usaha{$branchNote}: ".self::joinList($issuers).'.';
+
+            if ($shipment->tracking_order_id !== null) {
+                return [
+                    'short' => "No SJ di {$count} badan usaha",
+                    'text' => "{$prefix} Pastikan surat jalan yang tertaut memang milik {$shipment->badan_usaha} sebelum menyimpan perubahan.",
+                ];
+            }
+
+            if ($unpairedOrders->count() > 1) {
+                return [
+                    'short' => "No SJ di {$count} badan usaha",
+                    'text' => "{$prefix} Ada {$unpairedOrders->count()} surat jalan belum tertaut — cocokkan badan usaha, dealer, nominal, dan foto nota sebelum menautkan ke {$shipment->badan_usaha}.",
+                ];
+            }
+
+            if ($unpairedOrders->count() === 1) {
+                return [
+                    'short' => "No SJ di {$count} badan usaha",
+                    'text' => "{$prefix} Ada surat jalan belum tertaut — cocokkan badan usaha, dealer, nominal, dan foto nota untuk memastikan apakah milik {$shipment->badan_usaha} atau badan usaha lain.",
+                ];
+            }
+
+            return [
+                'short' => "No SJ di {$count} badan usaha",
+                'text' => "{$prefix} Cocokkan badan usaha, dealer, dan nominal dengan foto nota sebelum mengubah pasangan.",
+            ];
+        }
+
+        if ($unpairedOrders->isEmpty()) {
+            return [
+                'short' => 'Atur pasangan SJ',
+                'text' => 'Cocokkan badan usaha, dealer, dan nominal dengan foto nota sebelum mengubah pasangan.',
+            ];
+        }
+
+        if ($unpairedOrders->count() > 1) {
+            return [
+                'short' => 'Beberapa SJ bersaing',
+                'text' => "Ada {$unpairedOrders->count()} surat jalan dengan No SJ {$shipment->no_sj} yang belum tertaut. Periksa foto nota dan bukti terima untuk memilih yang sesuai baris ini.",
+            ];
+        }
+
+        /** @var TrackingOrder $order */
+        $order = $unpairedOrders->first();
+        if ($shipment->badan_usaha_id === null) {
+            return [
+                'short' => 'Badan usaha belum dikenal',
+                'text' => "Ejaan badan usaha \"{$shipment->badan_usaha}\" belum dikenal master sehingga surat jalan No SJ {$shipment->no_sj} tidak ditautkan otomatis.",
+            ];
+        }
+
+        $knownBadanUsahaId = $order->badan_usaha_source === BadanUsaha::SOURCE_CSA_MATCH ? null : $order->badan_usaha_id;
+        if ($knownBadanUsahaId !== null && $knownBadanUsahaId !== $shipment->badan_usaha_id) {
+            $orderBu = $order->badanUsaha?->nama ?? 'badan usaha lain';
+
+            return [
+                'short' => 'Beda badan usaha',
+                'text' => "Surat jalan No SJ {$shipment->no_sj} tercatat atas {$orderBu}, berbeda dengan baris ini ({$shipment->badan_usaha}). Cek foto nota: bila memang milik {$orderBu}, biarkan baris ini tidak tertaut.",
+            ];
+        }
+
+        if ($order->pair_locked_at !== null) {
+            return [
+                'short' => 'Tautan dikunci admin',
+                'text' => "Tautan surat jalan No SJ {$shipment->no_sj} pernah dilepas atau dikunci admin sehingga tidak ditautkan otomatis. Tautkan secara manual bila memang pasangannya.",
+            ];
+        }
+
+        [$short, $fieldReason] = $this->fieldMismatchReason($order, $shipment);
+
+        return [
+            'short' => $short,
+            'text' => "Ada surat jalan No SJ {$shipment->no_sj} yang belum cocok otomatis ({$fieldReason}). Cocokkan dengan foto nota sebelum menautkan.",
+        ];
+    }
+
+    /**
+     * @param  Collection<int, CsaShipment>  $rows
+     * @return array{short: string, text: string}
+     */
+    private function singleIssuerReason(TrackingOrder $order, Collection $rows, int $sameNoSjOrdersCount, ?string $branch): array
+    {
+        $knownBadanUsahaId = $order->badan_usaha_source === BadanUsaha::SOURCE_CSA_MATCH ? null : $order->badan_usaha_id;
+
+        if ($rows->isEmpty()) {
+            return [
+                'short' => 'Perlu dicek',
+                'text' => TrackingOrder::MATCH_DESCRIPTIONS[TrackingOrder::MATCH_NEEDS_CHECK],
+            ];
+        }
+
+        if ($rows->every(fn (CsaShipment $row): bool => $row->tracking_order_id !== null && $row->tracking_order_id !== $order->id)) {
+            return [
+                'short' => 'Sudah tertaut ke SJ lain',
+                'text' => "Data Pengiriman No SJ {$order->no_sj} sudah tertaut ke surat jalan lain. Periksa apakah ini pengiriman dari badan usaha lain yang laporannya belum masuk, atau tautan lama yang perlu dipindahkan.",
+            ];
+        }
+
+        $fullMatches = $rows->filter(fn (CsaShipment $row): bool => TrackingOrderShipmentSyncService::isFullMatch($order, $row, $knownBadanUsahaId))->values();
+        if ($fullMatches->isNotEmpty()) {
+            if ($fullMatches->contains(fn (CsaShipment $row): bool => $row->tracking_order_id !== null && $row->tracking_order_id !== $order->id)) {
+                return [
+                    'short' => 'Sudah tertaut ke SJ lain',
+                    'text' => "Data Pengiriman No SJ {$order->no_sj} sudah tertaut ke surat jalan lain. Periksa bukti terima dan foto nota bila tautan perlu dipindahkan.",
+                ];
+            }
+
+            if ($sameNoSjOrdersCount > 1) {
+                return [
+                    'short' => 'Beberapa SJ bersaing',
+                    'text' => "Ada {$sameNoSjOrdersCount} surat jalan dengan No SJ {$order->no_sj} yang memperebutkan Data Pengiriman yang sama. Periksa foto nota dan bukti terima untuk memilih yang benar.",
+                ];
+            }
+
+            return [
+                'short' => 'Lebih dari 1 baris cocok',
+                'text' => "Ada lebih dari satu baris Data Pengiriman mandiri dengan No SJ {$order->no_sj} dan kunci yang sama. Periksa lalu tautkan baris yang sesuai.",
+            ];
+        }
+
+        if ($rows->every(fn (CsaShipment $row): bool => $row->badan_usaha_id === null)) {
+            return [
+                'short' => 'Badan usaha belum dikenal',
+                'text' => "Ejaan badan usaha pada Data Pengiriman No SJ {$order->no_sj} belum dikenal master. Tambahkan alias di master Badan Usaha atau tautkan manual.",
+            ];
+        }
+
+        $visibleRows = $branch !== null ? $rows->where('target_sheet', $branch)->values() : $rows;
+        if ($visibleRows->isEmpty()) {
+            return [
+                'short' => 'Data di cabang lain',
+                'text' => "Data Pengiriman No SJ {$order->no_sj} berada di cabang lain atau data pembandingnya belum cocok otomatis.",
+            ];
+        }
+
+        // Ambil calon terdekat (paling sedikit selisih kolom kunci) agar penjelasan paling tepat sasaran
+        $best = $visibleRows->sortBy(function (CsaShipment $row) use ($order): int {
+            $keys = array_filter($this->compare($order, $row), fn (array $item): bool => in_array($item['field'], ['nama_dealer', 'jumlah_value_nota'], true));
+
+            return count(array_filter($keys, fn (array $item): bool => $item['verdict'] === self::DIFFERENT)) * 10
+                + count(array_filter($keys, fn (array $item): bool => $item['verdict'] === self::MISSING));
+        })->first();
+
+        [$short, $fieldReason] = $this->fieldMismatchReason($order, $best);
+
+        return [
+            'short' => $short,
+            'text' => "No SJ {$order->no_sj} ditemukan di Data Pengiriman, tetapi tidak cocok otomatis ({$fieldReason}). Periksa foto nota lalu tautkan atau perbaiki No SJ.",
+        ];
+    }
+
+    /**
+     * @return array{0: string, 1: string} [label ringkas, penjelasan selisih]
+     */
+    private function fieldMismatchReason(TrackingOrder $order, CsaShipment $shipment): array
+    {
+        $rows = collect($this->compare($order, $shipment))->keyBy('field');
+        $diff = [];
+        $missing = [];
+
+        foreach (['nama_dealer' => 'Dealer', 'jumlah_value_nota' => 'Nominal'] as $field => $label) {
+            $verdict = $rows[$field]['verdict'] ?? null;
+            if ($verdict === self::DIFFERENT) {
+                $diff[] = $label;
+            } elseif ($verdict === self::MISSING) {
+                $missing[] = $label;
+            }
+        }
+
+        if ($diff !== [] && $missing !== []) {
+            return [
+                implode(' & ', $diff).' berbeda',
+                implode(' & ', $diff).' berbeda, '.implode(' & ', $missing).' belum diisi',
+            ];
+        }
+
+        if ($diff !== []) {
+            $joined = implode(' & ', $diff);
+
+            return ["{$joined} berbeda", "{$joined} berbeda"];
+        }
+
+        if ($missing !== []) {
+            $joined = implode(' & ', $missing);
+
+            return ["{$joined} belum diisi", "{$joined} belum diisi"];
+        }
+
+        return ['Perlu dicek', 'data pembanding perlu dikonfirmasi'];
+    }
+
+    /**
+     * Daftar nama badan usaha unik yang tercatat di Data Pengiriman untuk No SJ yang sama.
+     *
+     * @param  Collection<int, CsaShipment>  $rows
+     * @return list<string>
+     */
+    private static function issuerNames(Collection $rows): array
+    {
+        $resolver = app(BadanUsahaResolver::class);
+        $names = [];
+
+        foreach ($rows as $row) {
+            $key = $row->badan_usaha_id !== null
+                ? '#'.$row->badan_usaha_id
+                : BadanUsahaResolver::compact($row->badan_usaha);
+
+            if ($key === '') {
+                continue;
+            }
+
+            $names[$key] ??= $row->badanUsaha?->nama
+                ?? ($resolver->canonicalName($row->badan_usaha) ?: trim((string) $row->badan_usaha));
+        }
+
+        $unique = array_values(array_unique(array_filter($names)));
+        sort($unique);
+
+        return $unique;
+    }
+
+    /**
+     * @param  list<string>  $items
+     */
+    private static function joinList(array $items): string
+    {
+        $count = count($items);
+        if ($count <= 1) {
+            return $items[0] ?? '';
+        }
+
+        if ($count === 2) {
+            return "{$items[0]} dan {$items[1]}";
+        }
+
+        $last = array_pop($items);
+
+        return implode(', ', $items).', dan '.$last;
     }
 
     /**

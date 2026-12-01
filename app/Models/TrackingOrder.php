@@ -238,6 +238,29 @@ class TrackingOrder extends Model
     }
 
     /**
+     * Baris resmi Data Pengiriman dengan No SJ yang sama (lintas badan usaha), untuk diagnosis status pasangan.
+     *
+     * @return HasMany<CsaShipment, $this>
+     */
+    public function sameNoSjShipments(): HasMany
+    {
+        return $this->hasMany(CsaShipment::class, 'no_sj', 'no_sj')
+            ->ledger()
+            ->where('csa_shipments.no_sj', '!=', '');
+    }
+
+    /**
+     * Surat jalan lain (dan dirinya sendiri) dengan No SJ yang sama.
+     *
+     * @return HasMany<self, $this>
+     */
+    public function sameNoSjOrders(): HasMany
+    {
+        return $this->hasMany(self::class, 'no_sj', 'no_sj')
+            ->where('tracking_orders.no_sj', '!=', '');
+    }
+
+    /**
      * Admin sudah menetapkan pasangan surat jalan ini: sinkron otomatis tidak mengubah tautannya lagi.
      */
     public function lockPair(?User $by = null): void

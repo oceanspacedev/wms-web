@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\TrackingOrders\Pages;
 
 use App\Filament\Resources\TrackingOrders\Actions\DataPengirimanAction;
+use App\Filament\Resources\TrackingOrders\Actions\MatchResolutionActions;
 use App\Filament\Resources\TrackingOrders\Actions\VerifyNotaAction;
 use App\Filament\Resources\TrackingOrders\TrackingOrderResource;
 use Filament\Actions\EditAction;
@@ -16,6 +17,7 @@ class ViewTrackingOrder extends ViewRecord
     {
         return [
             DataPengirimanAction::make(),
+            MatchResolutionActions::make(),
             VerifyNotaAction::make(),
             EditAction::make(),
         ];

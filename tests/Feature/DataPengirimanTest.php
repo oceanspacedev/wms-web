@@ -1068,4 +1068,25 @@ class DataPengirimanTest extends TestCase
             ->assertCanSeeTableRecords([$atlantis])
             ->assertCanNotSeeTableRecords([$other]);
     }
+
+    public function test_depot_workbook_keeps_rows_with_same_sj_number_in_different_badan_usaha_separate(): void
+    {
+        $path = $this->spreadsheet([
+            'CIREBON' => [
+                DataPengirimanExporter::HEADERS,
+                $this->sheetRow(['B' => '20/10/2026', 'C' => 'PT. MEDIA SELULAR INDONESIA', 'D' => 'CIREBON', 'E' => 'LEVI CELL', 'I' => '2610009100', 'J' => 8175000, 'L' => 2]),
+                $this->sheetRow(['B' => '20/10/2026', 'C' => 'CV. TOP SELULAR', 'D' => 'CIREBON', 'E' => 'PULSA PERSADA', 'I' => '2610009100', 'J' => 4027000, 'L' => 1]),
+            ],
+        ]);
+
+        $result = app(CsaExcelParserService::class)->parseAndAggregate($path);
+        @unlink($path);
+
+        $this->assertSame(2, $result['total_shipments']);
+        $byIssuer = collect($result['shipments'])->keyBy('badan_usaha');
+        $this->assertSame(8175000.0, (float) $byIssuer['PT. MEDIA SELULAR INDONESIA']['total_nominal_sj']);
+        $this->assertSame('LEVI CELL', $byIssuer['PT. MEDIA SELULAR INDONESIA']['tujuan_dealer']);
+        $this->assertSame(4027000.0, (float) $byIssuer['CV. TOP SELULAR']['total_nominal_sj']);
+        $this->assertSame('PULSA PERSADA', $byIssuer['CV. TOP SELULAR']['tujuan_dealer']);
+    }
 }

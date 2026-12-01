@@ -9,6 +9,7 @@ use App\Models\TrackingOrder;
 use App\Models\User;
 use App\Models\WarehouseMapping;
 use App\Services\DealerMatcher;
+use App\Services\TrackingOrderPairComparison;
 use App\Services\TrackingOrderShipmentSyncService;
 use App\Support\MediaUrl;
 use App\Support\ShipmentOptions;
@@ -16,6 +17,7 @@ use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
@@ -26,6 +28,7 @@ use Filament\Support\Icons\Heroicon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\HtmlString;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Tindak lanjut pasangan Surat Jalan ↔ Data Pengiriman di menu Surat Jalan: menautkan/melepas baris (perbaikan
@@ -53,7 +56,7 @@ class MatchResolutionActions
 
     /**
      * Tautkan baris Data Pengiriman dengan No SJ yang sama ke surat jalan ini, setelah admin mencocokkan foto nota.
-     * Badan usaha surat jalan mengikuti baris yang dipilih; baris yang tertaut ke surat jalan lain dipindahkan.
+     * Baris yang tertaut ke surat jalan lain dipindahkan; memilih badan usaha lain mengganti tautan badan usaha lama.
      */
     public static function linkShipments(): Action
     {
@@ -64,17 +67,26 @@ class MatchResolutionActions
                 && self::canManagePair($record)
                 && self::linkCandidates($record)->isNotEmpty())
             ->modalHeading(fn (TrackingOrder $record): string => "Tautkan Data Pengiriman ke SJ {$record->no_sj}")
-            ->modalDescription(fn (TrackingOrder $record): HtmlString => self::courierSummary($record))
+            ->modalDescription(fn (TrackingOrder $record): HtmlString => self::linkModalDescription($record))
             ->modalWidth('4xl')
+            ->fillForm(fn (TrackingOrder $record): array => [
+                'expected_owners' => json_encode(
+                    self::linkCandidates($record)
+                        ->mapWithKeys(fn (CsaShipment $shipment): array => [$shipment->id => $shipment->tracking_order_id])
+                        ->all(),
+                ),
+            ])
             ->schema(fn (TrackingOrder $record): array => [
                 ...self::linkCandidates($record)
                     ->map(fn (CsaShipment $shipment): Section => Section::make(self::shipmentLabel($shipment, $record))
+                        ->description(self::candidateDescription($shipment, $record))
                         ->compact()
                         ->schema(PairComparisonEntries::make($record, $shipment, "kandidat_{$shipment->id}")))
                     ->all(),
+                Hidden::make('expected_owners'),
                 CheckboxList::make('shipment_ids')
                     ->label('Baris yang ditautkan')
-                    ->helperText('Pilih yang dealer dan nominalnya sesuai foto nota. Bila tidak ada yang sesuai, kemungkinan No SJ salah ketik: pakai "Perbaiki No SJ".')
+                    ->helperText('Pilih yang badan usaha, dealer, dan nominalnya sesuai foto nota. Bila tidak ada yang sesuai, kemungkinan No SJ salah ketik: pakai "Perbaiki No SJ".')
                     ->options(fn (): array => self::linkCandidates($record)
                         ->mapWithKeys(fn (CsaShipment $shipment): array => [$shipment->id => self::shipmentLabel($shipment, $record)])
                         ->all())
@@ -87,10 +99,38 @@ class MatchResolutionActions
                         ->contains(fn (CsaShipment $shipment): bool => ! DealerMatcher::isSameSpelling($record->nama_dealer, $shipment->tujuan_dealer))),
             ])
             ->modalSubmitActionLabel('Tautkan')
-            ->action(function (TrackingOrder $record, array $data): void {
-                $shipments = self::linkCandidates($record)->whereIn('id', array_map('intval', $data['shipment_ids'] ?? []))->values();
+            ->action(function (TrackingOrder $record, array $data, Action $action): void {
+                $selectedIds = array_map('intval', $data['shipment_ids'] ?? []);
+                $shipments = self::linkCandidates($record)->whereIn('id', $selectedIds)->values();
+                $decodedOwners = is_string($data['expected_owners'] ?? null) ? json_decode($data['expected_owners'], true) : null;
+                $expectedOwners = [];
 
-                app(TrackingOrderShipmentSyncService::class)->link($record, $shipments, self::user(), rememberDealer: (bool) ($data['remember_dealer'] ?? false));
+                if (is_array($decodedOwners)) {
+                    foreach ($selectedIds as $id) {
+                        if (array_key_exists((string) $id, $decodedOwners) || array_key_exists($id, $decodedOwners)) {
+                            $raw = $decodedOwners[(string) $id] ?? $decodedOwners[$id] ?? null;
+                            $expectedOwners[$id] = $raw !== null ? (int) $raw : null;
+                        }
+                    }
+                }
+
+                try {
+                    app(TrackingOrderShipmentSyncService::class)->link(
+                        $record,
+                        $shipments,
+                        self::user(),
+                        rememberDealer: (bool) ($data['remember_dealer'] ?? false),
+                        expectedOwners: $expectedOwners,
+                        replaceOtherBadanUsaha: true,
+                    );
+                } catch (ValidationException $exception) {
+                    Notification::make()
+                        ->title('Pasangan belum diubah')
+                        ->body(collect($exception->errors())->flatten()->first())
+                        ->warning()
+                        ->send();
+                    $action->halt();
+                }
 
                 self::notifyStatus($record);
             });
@@ -118,10 +158,19 @@ class MatchResolutionActions
                     ->required(),
             ])
             ->modalSubmitActionLabel('Lepas')
-            ->action(function (TrackingOrder $record, array $data): void {
+            ->action(function (TrackingOrder $record, array $data, Action $action): void {
                 $shipments = $record->linkedShipments()->visibleTo(self::user())->whereKey(array_map('intval', $data['shipment_ids'] ?? []))->get();
 
-                app(TrackingOrderShipmentSyncService::class)->unlink($record, $shipments, self::user());
+                try {
+                    app(TrackingOrderShipmentSyncService::class)->unlink($record, $shipments, self::user());
+                } catch (ValidationException $exception) {
+                    Notification::make()
+                        ->title('Pasangan belum diubah')
+                        ->body(collect($exception->errors())->flatten()->first())
+                        ->warning()
+                        ->send();
+                    $action->halt();
+                }
 
                 self::notifyStatus($record);
             });
@@ -138,8 +187,17 @@ class MatchResolutionActions
             ->visible(fn (TrackingOrder $record): bool => $record->pair_locked_at !== null && self::canManagePair($record))
             ->requiresConfirmation()
             ->modalDescription('Semua tautan surat jalan ini dilepas, lalu ditautkan ulang hanya bila No SJ, badan usaha, dealer, dan harganya cocok.')
-            ->action(function (TrackingOrder $record): void {
-                app(TrackingOrderShipmentSyncService::class)->unlock($record, self::user());
+            ->action(function (TrackingOrder $record, Action $action): void {
+                try {
+                    app(TrackingOrderShipmentSyncService::class)->unlock($record, self::user());
+                } catch (ValidationException $exception) {
+                    Notification::make()
+                        ->title('Pasangan belum diubah')
+                        ->body(collect($exception->errors())->flatten()->first())
+                        ->warning()
+                        ->send();
+                    $action->halt();
+                }
 
                 self::notifyStatus($record);
             });
@@ -163,7 +221,7 @@ class MatchResolutionActions
             ->visibleTo($user)
             ->where(fn ($query) => $query->whereNull('tracking_order_id')
                 ->orWhereHas('trackingOrder', fn ($orders) => $orders->visibleTo($user)))
-            ->with('trackingOrder:id,no_sj,nama_dealer')
+            ->with(['trackingOrder:id,no_sj,nama_dealer,badan_usaha_id', 'trackingOrder.badanUsaha:id,kode,nama'])
             ->where('no_sj', $order->no_sj)
             ->where(fn ($query) => $query->whereNull('tracking_order_id')->orWhere('tracking_order_id', '!=', $order->id))
             ->orderBy('badan_usaha_id')
@@ -174,7 +232,7 @@ class MatchResolutionActions
     private static function shipmentLabel(CsaShipment $shipment, TrackingOrder $order): string
     {
         $linkedElsewhere = $shipment->tracking_order_id !== null && $shipment->tracking_order_id !== $order->id
-            ? 'sekarang tertaut ke SJ '.$shipment->trackingOrder?->no_sj.' ('.$shipment->trackingOrder?->nama_dealer.')'
+            ? 'sekarang tertaut ke SJ #'.$shipment->tracking_order_id.' ('.collect([$shipment->trackingOrder?->badanUsaha?->nama, $shipment->trackingOrder?->nama_dealer])->filter()->implode(' · ').')'
             : null;
 
         return collect([
@@ -188,11 +246,24 @@ class MatchResolutionActions
         ])->filter()->implode(' · ');
     }
 
+    private static function candidateDescription(CsaShipment $shipment, TrackingOrder $order): ?string
+    {
+        if ($shipment->tracking_order_id === null || $shipment->tracking_order_id === $order->id) {
+            return null;
+        }
+
+        $columns = $shipment->sjFilledColumnLabels();
+        $clearNote = $columns === []
+            ? 'Data asli pada baris ini tetap dipertahankan.'
+            : 'Kolom dari SJ lama yang akan diganti: '.implode(', ', $columns).'. Data asli tetap dipertahankan.';
+
+        return "Sedang tertaut ke SJ #{$shipment->tracking_order_id} ({$shipment->trackingOrder?->nama_dealer}). {$clearNote}";
+    }
+
     private static function unlinkLabel(CsaShipment $shipment, TrackingOrder $order): string
     {
-        $labels = ['alamat_kirim' => 'alamat kirim', 'nama_kota' => 'kota', 'nama_ekspedisi' => 'ekspedisi', 'status_pengiriman' => 'status pengiriman', 'tanggal_diterima' => 'tanggal diterima'];
-        $owned = array_filter(array_keys($labels), $shipment->hasSjFilledValue(...));
-        $changes = $owned === [] ? 'Hanya tautan yang dilepas' : 'Akan dikosongkan: '.implode(', ', array_map(fn (string $field): string => $labels[$field], $owned));
+        $owned = $shipment->sjFilledColumnLabels();
+        $changes = $owned === [] ? 'Hanya tautan yang dilepas (data asli tetap)' : 'Akan dikosongkan: '.implode(', ', $owned);
 
         return self::shipmentLabel($shipment, $order).' · '.$changes;
     }
@@ -333,12 +404,54 @@ class MatchResolutionActions
     }
 
     /**
+     * Ringkasan kurir + alasan mengapa surat jalan perlu dicek + informasi pasangan saat ini bila sudah tertaut.
+     */
+    private static function linkModalDescription(TrackingOrder $order): HtmlString
+    {
+        $user = self::user();
+        $order->loadMissing('badanUsaha');
+        $sameNoSjShipments = $order->sameNoSjShipments()
+            ->with('badanUsaha:id,kode,nama')
+            ->get(['id', 'no_sj', 'source', 'badan_usaha', 'badan_usaha_id', 'target_sheet', 'tujuan_dealer', 'total_nominal_sj', 'tracking_order_id', 'link_source']);
+
+        $lines = [];
+        $status = $order->match_status ?? $order->currentMatchStatus();
+        if ($status === TrackingOrder::MATCH_NEEDS_CHECK) {
+            $sameNoSjOrdersCount = max(1, $order->sameNoSjOrders()->whereNull('bukan_csa_at')->count());
+            $lines[] = e(app(TrackingOrderPairComparison::class)->needsCheckDetails($order, $sameNoSjShipments, $sameNoSjOrdersCount, $user)['text']);
+        } elseif (($shared = TrackingOrderPairComparison::sharedIssuerExplanation($order->no_sj, $user, $sameNoSjShipments)) !== null) {
+            $lines[] = e($shared);
+        }
+
+        $linkedRows = $order->linkedShipments()->get();
+        if ($linkedRows->isNotEmpty()) {
+            $branch = $user?->cabangScope();
+            $hasOutsideBranch = $branch !== null && $linkedRows->contains(fn (CsaShipment $row): bool => $row->target_sheet !== $branch);
+            if ($hasOutsideBranch) {
+                $lines[] = e('Saat ini tertaut ke Data Pengiriman di cabang lain. Pemindahan badan usaha lintas cabang perlu ditangani admin pusat.');
+            } else {
+                $linkedText = $linkedRows->map(fn (CsaShipment $row): string => collect([$row->badan_usaha, $row->tujuan_dealer, $row->target_sheet])->filter()->implode(' · '))->implode(', ');
+                $cleared = $linkedRows->flatMap(fn (CsaShipment $row): array => $row->sjFilledColumnLabels())->unique()->values()->all();
+                $clearNote = $cleared === [] ? 'Data asli baris lama tetap aman.' : 'Kolom dari SJ yang dikosongkan pada baris lama: '.implode(', ', $cleared).'; data asli tetap aman.';
+                $lines[] = e("Saat ini tertaut ke {$linkedText}. Memilih baris dari badan usaha lain akan mengganti tautan lama. {$clearNote}");
+            }
+        }
+
+        $lines[] = (string) self::courierSummary($order);
+
+        return new HtmlString(implode('<br>', $lines));
+    }
+
+    /**
      * Isian kurir untuk dibandingkan, plus tautan foto nota.
      */
     private static function courierSummary(TrackingOrder $order): HtmlString
     {
+        $order->loadMissing('badanUsaha');
+
         $parts = collect([
             'Isian kurir: '.e((string) $order->nama_dealer),
+            $order->badanUsaha ? e($order->badanUsaha->nama) : null,
             'Rp '.number_format((float) $order->jumlah_value_nota, 0, ',', '.'),
             $order->tanggal_nota ? 'nota '.$order->tanggal_nota->format('d/m/Y') : null,
             filled($order->no_sj_input) && $order->no_sj_input !== $order->no_sj ? 'diketik "'.e((string) $order->no_sj_input).'"' : null,

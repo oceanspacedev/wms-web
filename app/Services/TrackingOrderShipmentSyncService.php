@@ -79,13 +79,21 @@ class TrackingOrderShipmentSyncService
 
     /**
      * Admin menautkan baris ke surat jalan ini (memindahkannya dari surat jalan lain bila perlu). Badan usaha surat
-     * jalan mengikuti baris yang dipilih, dan pasangannya dikunci dari sinkron otomatis.
+     * jalan mengikuti baris yang dipilih selama tidak menimpa data asli dari aplikasi/foto nota, dan pasangannya
+     * dikunci dari sinkron otomatis.
      *
      * @param  Collection<int, CsaShipment>  $shipments
+     * @param  array<int, ?int>  $expectedOwners  shipment_id => tracking_order_id yang terakhir dilihat operator
      */
-    public function link(TrackingOrder $order, Collection $shipments, ?User $by = null, bool $rememberDealer = false): void
-    {
-        $this->changePair($order, function (TrackingOrder $locked) use ($shipments, $by, $rememberDealer): void {
+    public function link(
+        TrackingOrder $order,
+        Collection $shipments,
+        ?User $by = null,
+        bool $rememberDealer = false,
+        array $expectedOwners = [],
+        bool $replaceOtherBadanUsaha = false,
+    ): void {
+        $this->changePair($order, function (TrackingOrder $locked) use ($shipments, $by, $rememberDealer, $expectedOwners, $replaceOtherBadanUsaha): array {
             $ids = $shipments->pluck('id')->unique()->values()->all();
             $selected = CsaShipment::query()->ledger()->visibleTo($by)
                 ->whereKey($ids)->where('no_sj', $locked->no_sj)->orderBy('id')->lockForUpdate()->get();
@@ -94,18 +102,56 @@ class TrackingOrderShipmentSyncService
                 throw ValidationException::withMessages(['shipment_ids' => 'Pilihan pengiriman sudah berubah. Buka kembali daftar pasangan.']);
             }
 
-            $companies = $selected->pluck('badan_usaha_id')->merge($locked->linkedShipments()->pluck('badan_usaha_id'))->filter()->unique();
-            if ($companies->count() > 1) {
+            foreach ($selected as $shipment) {
+                if (array_key_exists($shipment->id, $expectedOwners) && $shipment->tracking_order_id !== $expectedOwners[$shipment->id]) {
+                    throw ValidationException::withMessages(['shipment_ids' => 'Pasangan sudah berubah. Buka kembali daftar pasangan.']);
+                }
+            }
+
+            $selectedCompanies = $selected->pluck('badan_usaha_id')->filter()->unique()->values();
+            if ($selectedCompanies->count() > 1) {
                 throw ValidationException::withMessages(['shipment_ids' => 'Pilih pengiriman dari satu badan usaha. Lepas pasangan yang keliru terlebih dahulu.']);
             }
 
+            $affectedNumbers = [$locked->no_sj, ...$selected->pluck('no_sj')->all()];
+            $existingLinked = $locked->linkedShipments()->orderBy('id')->lockForUpdate()->get();
+            $targetCompany = $selectedCompanies->first();
+
+            $conflictingLinked = $targetCompany === null
+                ? collect()
+                : $existingLinked->filter(fn (CsaShipment $row): bool => ! in_array($row->id, $ids, true)
+                    && $row->badan_usaha_id !== null
+                    && $row->badan_usaha_id !== $targetCompany);
+
+            if ($conflictingLinked->isNotEmpty()) {
+                if (! $replaceOtherBadanUsaha) {
+                    throw ValidationException::withMessages(['shipment_ids' => 'Pilih pengiriman dari satu badan usaha. Lepas pasangan yang keliru terlebih dahulu.']);
+                }
+
+                $branch = $by?->cabangScope();
+                if ($branch !== null && $conflictingLinked->contains(fn (CsaShipment $row): bool => $row->target_sheet !== $branch)) {
+                    throw ValidationException::withMessages(['shipment_ids' => 'Pasangan badan usaha lain di cabang lain perlu ditangani oleh admin pusat.']);
+                }
+
+                foreach ($conflictingLinked as $row) {
+                    $affectedNumbers[] = $row->no_sj;
+                    $this->detach($locked, $row);
+                }
+            }
+
+            $previousOrders = [];
             foreach ($selected as $shipment) {
                 if ($shipment->tracking_order_id !== null && $shipment->tracking_order_id !== $locked->id) {
-                    $previous = $shipment->trackingOrder;
-                    if ($by !== null && ! $previous->isVisibleTo($by)) {
-                        throw ValidationException::withMessages(['shipment_ids' => 'Pasangan ini perlu ditangani oleh admin yang berwenang atas kedua surat jalan.']);
+                    $previous = $previousOrders[$shipment->tracking_order_id]
+                        ??= TrackingOrder::query()->lockForUpdate()->find($shipment->tracking_order_id);
+
+                    if ($previous !== null) {
+                        if ($by !== null && ! $previous->isVisibleTo($by)) {
+                            throw ValidationException::withMessages(['shipment_ids' => 'Pasangan ini perlu ditangani oleh admin yang berwenang atas kedua surat jalan.']);
+                        }
+                        $affectedNumbers[] = $previous->no_sj;
+                        $this->detach($previous, $shipment);
                     }
-                    $this->detach($previous, $shipment);
                 }
 
                 $shipment->forceFill([
@@ -116,8 +162,17 @@ class TrackingOrderShipmentSyncService
                 ])->save();
             }
 
-            if ($companies->isNotEmpty() && $this->knownBadanUsahaId($locked) === null) {
-                $locked->forceFill(['badan_usaha_id' => $companies->first(), 'badan_usaha_source' => BadanUsaha::SOURCE_ADMIN]);
+            foreach ($previousOrders as $previous) {
+                $this->clearGuessedBadanUsahaIfUnlinked($previous);
+            }
+
+            // Badan usaha surat jalan mengikuti pilihan admin bila sebelumnya kosong, tebakan otomatis, atau isian admin;
+            // data asli dari aplikasi kurir (app) dan bacaan foto nota (ocr) tidak ditimpa diam-diam.
+            $canUpdateBadanUsaha = $locked->badan_usaha_id === null
+                || in_array($locked->badan_usaha_source, [null, BadanUsaha::SOURCE_CSA_MATCH, BadanUsaha::SOURCE_ADMIN], true);
+            if ($targetCompany !== null && $canUpdateBadanUsaha) {
+                $locked->forceFill(['badan_usaha_id' => $targetCompany, 'badan_usaha_source' => BadanUsaha::SOURCE_ADMIN]);
+                $locked->unsetRelation('badanUsaha');
             }
 
             $locked->forceFill(['bukan_csa_at' => null, 'bukan_csa_by' => null]);
@@ -128,6 +183,8 @@ class TrackingOrderShipmentSyncService
                     DealerAlias::remember($locked->nama_dealer, $reportDealer, DealerAlias::SOURCE_LINK, $by);
                 }
             }
+
+            return $affectedNumbers;
         });
     }
 
@@ -139,7 +196,7 @@ class TrackingOrderShipmentSyncService
      */
     public function unlink(TrackingOrder $order, Collection $shipments, ?User $by = null): void
     {
-        $this->changePair($order, function (TrackingOrder $locked) use ($shipments, $by): void {
+        $this->changePair($order, function (TrackingOrder $locked) use ($shipments, $by): array {
             $ids = $shipments->pluck('id')->unique()->values()->all();
             $selected = $locked->linkedShipments()->visibleTo($by)->whereKey($ids)->orderBy('id')->lockForUpdate()->get();
             if ($selected->isEmpty() || $selected->count() !== count($ids)) {
@@ -150,7 +207,10 @@ class TrackingOrderShipmentSyncService
                 $this->detach($locked, $shipment);
             }
 
+            $this->clearGuessedBadanUsahaIfUnlinked($locked);
             $locked->lockPair($by);
+
+            return $selected->pluck('no_sj')->all();
         });
     }
 
@@ -159,7 +219,7 @@ class TrackingOrderShipmentSyncService
      */
     public function unlock(TrackingOrder $order, ?User $by = null): void
     {
-        $this->changePair($order, function (TrackingOrder $locked) use ($by): void {
+        $this->changePair($order, function (TrackingOrder $locked) use ($by): array {
             $rows = $locked->linkedShipments()->orderBy('id')->lockForUpdate()->get();
             $branch = $by?->cabangScope();
             if ($branch !== null && $rows->contains(fn (CsaShipment $row): bool => $row->target_sheet !== $branch)) {
@@ -170,17 +230,20 @@ class TrackingOrderShipmentSyncService
                 $this->detach($locked, $shipment);
             }
 
+            $this->clearGuessedBadanUsahaIfUnlinked($locked);
             $locked->forceFill(['pair_locked_at' => null, 'pair_locked_by' => null])->saveQuietly();
+
+            return $rows->pluck('no_sj')->all();
         });
     }
 
-    /** @param Closure(TrackingOrder): void $change */
+    /** @param Closure(TrackingOrder): (list<?string>|null) $change */
     private function changePair(TrackingOrder $order, Closure $change): void
     {
         CsaShipment::bulkWrite(fn () => DB::transaction(function () use ($order, $change): void {
             $locked = TrackingOrder::query()->lockForUpdate()->findOrFail($order->id);
-            $change($locked);
-            $this->syncNoSj([$locked->no_sj]);
+            $numbers = $change($locked) ?? [];
+            $this->syncNoSj([$locked->no_sj, ...$numbers]);
         }, 3));
 
         $order->refresh();
@@ -245,6 +308,19 @@ class TrackingOrderShipmentSyncService
             $rows = CsaShipment::query()
                 ->whereIn('no_sj', $numbers)->orWhereIntegerInRaw('tracking_order_id', $orders->modelKeys())
                 ->orderBy('id')->lockForUpdate()->get();
+
+            $missingOrderIds = $rows->pluck('tracking_order_id')
+                ->filter()
+                ->reject(fn (mixed $id): bool => $orders->has($id))
+                ->unique()
+                ->values()
+                ->all();
+
+            if ($missingOrderIds !== []) {
+                TrackingOrder::query()->whereKey($missingOrderIds)->orderBy('id')->lockForUpdate()->get()
+                    ->each(fn (TrackingOrder $order) => $orders->put($order->id, $order));
+            }
+
             $changedOrder = $orders->get($changedOrderId);
             if ($changedOrder !== null) {
                 $this->releaseStaleLinks($changedOrder, $rows->where('tracking_order_id', $changedOrderId));
@@ -274,8 +350,10 @@ class TrackingOrderShipmentSyncService
 
             $candidates = $rowsBySj->get(self::sjKey($order->no_sj), collect());
             $matches = $this->match($order, $candidates);
-            $proposals[$order->id] = $matches->filter(fn (CsaShipment $row): bool => $row->tracking_order_id === null
+            $available = $matches->filter(fn (CsaShipment $row): bool => $row->tracking_order_id === null
                 || ($row->link_source === CsaShipment::LINK_AUTO && $orders->has($row->tracking_order_id) && $orders[$row->tracking_order_id]->pair_locked_at === null));
+            // Jangan menautkan separuh pasangan kembar bila baris kembarnya sudah dikunci ke surat jalan lain.
+            $proposals[$order->id] = $available->count() === $matches->count() ? $available : collect();
 
             foreach ($proposals[$order->id] as $row) {
                 $claims[$row->id] = ($claims[$row->id] ?? 0) + 1;
@@ -379,6 +457,20 @@ class TrackingOrderShipmentSyncService
     private function knownBadanUsahaId(TrackingOrder $order): ?int
     {
         return $order->badan_usaha_source === BadanUsaha::SOURCE_CSA_MATCH ? null : $order->badan_usaha_id;
+    }
+
+    /**
+     * Buang tebakan badan usaha otomatis bila surat jalan sudah tidak lagi tertaut ke pengiriman mana pun.
+     */
+    private function clearGuessedBadanUsahaIfUnlinked(TrackingOrder $order): void
+    {
+        if ($order->badan_usaha_source !== BadanUsaha::SOURCE_CSA_MATCH || $order->linkedShipments()->exists()) {
+            return;
+        }
+
+        $order->forceFill(['badan_usaha_id' => null, 'badan_usaha_source' => null]);
+        $order->unsetRelation('badanUsaha');
+        $order->saveQuietly();
     }
 
     /**

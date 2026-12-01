@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Once;
@@ -103,6 +104,19 @@ class CsaShipment extends Model
     public const FILL_IF_EMPTY_FIELDS = [
         'qty_koli', 'berat', 'ketentuan_biaya_kirim', 'nama_ekspedisi', 'no_resi_awb', 'biaya_kirim',
         'status_pembayaran', 'status_pengiriman', 'tanggal_diterima',
+    ];
+
+    /**
+     * Kolom bukti terima yang dapat dilengkapi otomatis dari surat jalan pasangannya, beserta labelnya.
+     *
+     * @var array<string, string>
+     */
+    public const SJ_FILL_COLUMN_LABELS = [
+        'alamat_kirim' => 'alamat kirim',
+        'nama_kota' => 'kota',
+        'nama_ekspedisi' => 'ekspedisi',
+        'status_pengiriman' => 'status pengiriman',
+        'tanggal_diterima' => 'tanggal diterima',
     ];
 
     /**
@@ -232,12 +246,47 @@ class CsaShipment extends Model
         return $this->belongsTo(TrackingOrder::class);
     }
 
+    /**
+     * Surat jalan dengan No SJ yang sama (bisa dari badan usaha lain).
+     *
+     * @return HasMany<TrackingOrder, $this>
+     */
+    public function ordersWithSameNumber(): HasMany
+    {
+        return $this->hasMany(TrackingOrder::class, 'no_sj', 'no_sj')
+            ->where('tracking_orders.no_sj', '!=', '');
+    }
+
+    /**
+     * Baris resmi Data Pengiriman dengan No SJ yang sama (termasuk badan usaha lain).
+     *
+     * @return HasMany<self, $this>
+     */
+    public function sameNoSjShipments(): HasMany
+    {
+        return $this->hasMany(self::class, 'no_sj', 'no_sj')
+            ->ledger()
+            ->where('csa_shipments.no_sj', '!=', '');
+    }
+
     public function hasSjFilledValue(string $column): bool
     {
         $written = $this->sj_filled_values[$column] ?? null;
         $current = $this->getAttribute($column);
 
         return $written !== null && $written === ($current instanceof CarbonInterface ? $current->toDateString() : $current);
+    }
+
+    /**
+     * Daftar label kolom pada baris ini yang isiannya saat ini berasal dari surat jalan pasangannya.
+     *
+     * @return list<string>
+     */
+    public function sjFilledColumnLabels(): array
+    {
+        $owned = array_filter(array_keys(self::SJ_FILL_COLUMN_LABELS), $this->hasSjFilledValue(...));
+
+        return array_values(array_map(fn (string $column): string => self::SJ_FILL_COLUMN_LABELS[$column], $owned));
     }
 
     /** @param list<string> $columns */
