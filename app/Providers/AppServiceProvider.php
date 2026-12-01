@@ -2,6 +2,11 @@
 
 namespace App\Providers;
 
+use App\Services\DealerAliasRegistry;
+use App\Services\NotaOcr\ClaudeNotaExtractor;
+use App\Services\NotaOcr\GeminiNotaExtractor;
+use App\Services\NotaOcr\NotaExtractor;
+use App\Services\NotaOcr\NotaOcrSettings;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -16,7 +21,25 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // Per request / per job queue: alias yang diubah di proses lain terbaca lagi dari cache
+        $this->app->scoped(DealerAliasRegistry::class);
+
+        // Pembaca foto nota: satu provider AI sesuai Pengaturan > AI, dibuat ulang tiap dipakai supaya ikut setelan terbaru
+        $this->app->bind(NotaExtractor::class, function ($app): NotaExtractor {
+            $settings = $app->make(NotaOcrSettings::class);
+
+            return match ($settings->provider()) {
+                NotaOcrSettings::PROVIDER_GEMINI => new GeminiNotaExtractor(
+                    apiKey: $settings->apiKey(NotaOcrSettings::PROVIDER_GEMINI),
+                    model: $settings->model(NotaOcrSettings::PROVIDER_GEMINI),
+                ),
+                default => new ClaudeNotaExtractor(
+                    apiKey: $settings->apiKey(NotaOcrSettings::PROVIDER_CLAUDE),
+                    model: $settings->model(NotaOcrSettings::PROVIDER_CLAUDE),
+                    effort: $settings->claudeEffort(),
+                ),
+            };
+        });
     }
 
     /**

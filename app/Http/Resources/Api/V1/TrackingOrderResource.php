@@ -27,6 +27,10 @@ class TrackingOrderResource extends JsonResource
             'id' => $this->id,
             /** Nomor surat jalan. @var string */
             'no_sj' => $this->no_sj,
+            /** ID badan usaha penerbit SJ, null bila belum diketahui. @var int|null */
+            'badan_usaha_id' => $this->badan_usaha_id,
+            /** Nama badan usaha, mis. PT. MEDIA SELULAR INDONESIA. @var string|null */
+            'badan_usaha' => $this->badanUsaha?->nama,
             /** Nama dealer / toko tujuan. @var string */
             'nama_dealer' => $this->nama_dealer,
             /** Alamat toko tujuan. @var string|null */

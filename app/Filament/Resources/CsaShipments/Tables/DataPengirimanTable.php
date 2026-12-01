@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\CsaShipments\Tables;
 
+use App\Filament\Resources\CsaShipments\Actions\BuktiTerimaAction;
 use App\Filament\Resources\CsaShipments\Pages\ListCsaShipments;
 use App\Filament\Resources\CsaShipments\Schemas\DataPengirimanForm;
 use App\Models\CsaImport;
@@ -37,6 +38,8 @@ class DataPengirimanTable
     public static function configure(Table $table): Table
     {
         return $table
+            // Tanda ada surat jalan pasangan (bukti terima) untuk akun yang boleh melihat menu Surat Jalan
+            ->modifyQueryUsing(fn (Builder $query): Builder => BuktiTerimaAction::modifyTableQuery($query))
             ->columns(static::columns())
             ->defaultSort('tanggal_kirim', 'desc')
             ->striped()
@@ -162,6 +165,7 @@ class DataPengirimanTable
                     }),
             ])
             ->recordActions([
+                BuktiTerimaAction::make(),
                 EditAction::make()
                     ->label('Lengkapi')
                     ->modalHeading(fn (CsaShipment $record): string => 'Data Pengiriman SJ '.$record->no_sj)

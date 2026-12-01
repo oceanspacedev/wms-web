@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Filament\Resources\CsaShipments\CsaShipmentResource;
 use App\Models\User;
 use App\Services\ShipmentSpreadsheetImporter;
+use App\Services\TrackingOrderShipmentSyncService;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -49,6 +50,16 @@ class ImportShipmentSpreadsheetJob implements ShouldQueue
         $result = $importer->import(Storage::disk('local')->path($this->path), $this->replaceExisting);
 
         Storage::disk('local')->delete($this->path);
+
+        // Baris spreadsheet diganti baru: pasangan Surat Jalan dinilai ulang dan bukti terimanya dilengkapi lagi.
+        // Gagal di sini tidak boleh menggagalkan import yang sudah tersimpan
+        if ($result['tabs'] !== []) {
+            try {
+                app(TrackingOrderShipmentSyncService::class)->syncAll();
+            } catch (Throwable $exception) {
+                report($exception);
+            }
+        }
 
         $this->notify($this->summaryNotification($result));
     }

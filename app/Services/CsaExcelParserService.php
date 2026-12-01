@@ -7,9 +7,17 @@ use App\Models\WarehouseMapping;
 use App\Support\ItemName;
 use DateTimeImmutable;
 use Exception;
+use Illuminate\Support\Facades\DB;
 
 class CsaExcelParserService
 {
+    /**
+     * Nama gudang per kode untuk laporan tanpa kolom "Gudang"; dimuat sekali per file.
+     *
+     * @var array<string, string>|null
+     */
+    private ?array $warehouseNames = null;
+
     public function __construct(
         private XlsxReader $reader,
         private TransferOrderReportParser $transferOrders,
@@ -126,6 +134,7 @@ class CsaExcelParserService
             ->pluck('target_sheet', 'csa_code')
             ->toArray();
 
+        $this->warehouseNames = null;
         $headerMap = [];
         $badanUsaha = 'PT. MEDIA SELULAR INDONESIA';
         $period = [null, null];
@@ -279,17 +288,9 @@ class CsaExcelParserService
     {
         $labels = $this->labels($headerCells);
         $gudangColumn = $this->findColumn($labels, ['gudang'], true);
-        $kodeGudang = null;
-
-        if ($gudangColumn !== null) {
-            $gudangIndex = $this->columnIndex($gudangColumn);
-
-            foreach ($labels as $column => $label) {
-                if ($label === 'kode' && $this->columnIndex($column) === $gudangIndex - 1) {
-                    $kodeGudang = $column;
-                }
-            }
-        }
+        // Kode gudang = kolom "Kode" tepat sebelum "Gudang". Ekspor terjadwal [XSCHRUN] tidak punya kolom "Gudang";
+        // di sana kode gudang adalah "Kode" tepat sebelum "Bank"
+        $kodeGudang = $this->kodeColumnBefore($labels, $gudangColumn ?? $this->findColumn($labels, ['bank'], true));
 
         $map = [
             'tanggal' => $this->findColumn($labels, ['tanggal'], true),
@@ -310,13 +311,72 @@ class CsaExcelParserService
             'nominal' => $this->findColumn($labels, ['jumlah'], true),
         ];
 
-        foreach (['no_sj', 'qty', 'nominal', 'nama_gudang', 'customer'] as $required) {
+        foreach (['no_sj', 'qty', 'nominal', 'customer'] as $required) {
             if ($map[$required] === null) {
                 throw new Exception("Kolom {$required} tidak ditemukan pada laporan penjualan CSA");
             }
         }
 
+        if ($map['nama_gudang'] === null && $map['kode_gudang'] === null) {
+            throw new Exception('Kolom gudang (nama atau kode) tidak ditemukan pada laporan penjualan CSA');
+        }
+
         return $map;
+    }
+
+    /**
+     * @param  array<string, string>  $labels
+     */
+    protected function kodeColumnBefore(array $labels, ?string $anchor): ?string
+    {
+        if ($anchor === null) {
+            return null;
+        }
+
+        $anchorIndex = $this->columnIndex($anchor);
+
+        foreach ($labels as $column => $label) {
+            if ($label === 'kode' && $this->columnIndex($column) === $anchorIndex - 1) {
+                return $column;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Nama gudang dari laporan; kalau laporannya hanya memuat kode gudang, dari master gudang atau upload sebelumnya.
+     *
+     * @param  array<string, string>  $cells
+     * @param  array<string, string>  $map
+     */
+    protected function namaGudang(array $cells, array $map): string
+    {
+        if ($map['nama_gudang'] !== null) {
+            return $this->cell($cells, $map, 'nama_gudang');
+        }
+
+        $this->warehouseNames ??= WarehouseMapping::query()->whereNotNull('csa_name')->pluck('csa_name', 'csa_code')->all()
+            + DB::table('csa_import_items')->whereNotNull('nama_gudang')->pluck('nama_gudang', 'kode_gudang')->all();
+
+        return trim((string) ($this->warehouseNames[$this->cell($cells, $map, 'kode_gudang')] ?? ''));
+    }
+
+    /**
+     * Brand dari kolom Family; laporan tanpa kolom itu memakai awalan nama barang ("TECNO - HP 4G - ...").
+     *
+     * @param  array<string, string>  $cells
+     * @param  array<string, string>  $map
+     */
+    protected function brand(array $cells, array $map): string
+    {
+        if ($map['brand'] !== null) {
+            return $this->cell($cells, $map, 'brand');
+        }
+
+        $namaBarang = $this->cell($cells, $map, 'nama_barang');
+
+        return str_contains($namaBarang, ' - ') ? trim(strstr($namaBarang, ' - ', true)) : '';
     }
 
     /**
@@ -384,13 +444,13 @@ class CsaExcelParserService
         }
 
         $kodeGudang = trim($this->cell($cells, $map, 'kode_gudang'));
-        $namaGudang = trim($this->cell($cells, $map, 'nama_gudang'));
+        $namaGudang = $this->namaGudang($cells, $map);
         $targetSheet = $warehouseMappings[$kodeGudang] ?? $this->guessTargetSheet($namaGudang, $kodeGudang);
         $qty = (int) ($this->cell($cells, $map, 'qty') !== '' ? $this->cell($cells, $map, 'qty') : 0);
         $nominal = (float) ($this->cell($cells, $map, 'nominal') !== '' ? $this->cell($cells, $map, 'nominal') : 0);
         $tanggalKirim = $this->excelDateToDateString($this->cell($cells, $map, 'tanggal'));
         $customer = trim($this->cell($cells, $map, 'customer'));
-        $brand = trim($this->cell($cells, $map, 'brand'));
+        $brand = $this->brand($cells, $map);
         $reffNote = trim($this->cell($cells, $map, 'reff_note'));
         $namaBarang = trim($this->cell($cells, $map, 'nama_barang'));
         [$namaEkspedisi, $noResiAwb] = $this->resolveEkspedisiAndResi($this->cell($cells, $map, 'resi'));
@@ -460,12 +520,12 @@ class CsaExcelParserService
 
             $items[$key] = [
                 'kode_gudang' => $kodeGudang !== '' ? $kodeGudang : '-',
-                'nama_gudang' => $this->cell($cells, $map, 'nama_gudang') ?: null,
+                'nama_gudang' => $this->namaGudang($cells, $map) ?: null,
                 'kode_barang' => $kodeBarang !== '' ? $kodeBarang : '-',
                 'nama_barang' => $namaBarang !== '' ? $namaBarang : $kodeBarang,
                 'model' => $model !== '' ? $model : $kodeBarang,
                 'warna' => $warna,
-                'brand' => $this->cell($cells, $map, 'brand') ?: null,
+                'brand' => $this->brand($cells, $map) ?: null,
                 'is_unit' => $isUnit,
                 'qty' => 0,
                 'nominal' => 0.0,

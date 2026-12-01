@@ -2,13 +2,18 @@
 
 namespace App\Models;
 
+use App\Services\BadanUsahaResolver;
+use App\Services\TrackingOrderShipmentSyncService;
 use Carbon\CarbonInterface;
 use Closure;
+use Illuminate\Database\Eloquent\Attributes\Scope;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Once;
 
 class CsaShipment extends Model
@@ -18,6 +23,9 @@ class CsaShipment extends Model
     private const CACHE_VERSION_KEY = 'csa_shipments:lookup_version';
 
     /** Kolom yang memengaruhi dropdown filter / cache ringkasan tabel. */
+    /** Kolom yang menentukan pasangan surat jalan: berubah = surat jalan No SJ itu dicocokkan ulang. */
+    private const PAIRING_FIELDS = ['no_sj', 'badan_usaha_id', 'tujuan_dealer', 'total_nominal_sj', 'tanggal_kirim', 'target_sheet', 'source'];
+
     private const LOOKUP_FIELDS = [
         'target_sheet',
         'tujuan_dealer',
@@ -31,7 +39,7 @@ class CsaShipment extends Model
         'csa_import_id',
     ];
 
-    public static bool $suppressCacheFlush = false;
+    public static bool $inBulkWrite = false;
 
     /** @var array<string, mixed> */
     private static array $requestMemo = [];
@@ -61,6 +69,15 @@ class CsaShipment extends Model
         self::SOURCE_MANUAL => 'Input manual',
         self::SOURCE_SURAT_JALAN => 'Surat Jalan',
     ];
+
+    /** Status pengiriman yang diisi otomatis dari Surat Jalan yang sudah punya penerima. */
+    public const STATUS_RECEIVED = 'RECEIVED';
+
+    /** Ditautkan otomatis ke surat jalan: No SJ, badan usaha, dealer, dan harga cocok. */
+    public const LINK_AUTO = 'auto';
+
+    /** Ditautkan admin ke surat jalan. */
+    public const LINK_ADMIN = 'admin';
 
     /**
      * Nomor TO selalu nomor transaksi 10 digit + kaki ISSUE/RECEIVE (2610000224-01), termasuk TO lama
@@ -138,6 +155,11 @@ class CsaShipment extends Model
         'qty_unit' => 'integer',
         'qty_koli' => 'integer',
         'berat' => 'decimal:2',
+        'badan_usaha_id' => 'integer',
+        'tracking_order_id' => 'integer',
+        'linked_at' => 'datetime',
+        'linked_by' => 'integer',
+        'sj_filled_values' => 'array',
         'is_synced' => 'boolean',
         'already_in_sheet' => 'boolean',
         'synced_at' => 'datetime',
@@ -146,29 +168,131 @@ class CsaShipment extends Model
     protected static function booted(): void
     {
         static::saving(function (CsaShipment $shipment): void {
+            // Perubahan terpisah di Data Pengiriman mengambil alih kepemilikan kolom tersebut.
+            if ($shipment->exists && ! $shipment->isDirty('sj_filled_values')) {
+                $shipment->releaseSjFilledValues(array_keys($shipment->getDirty()));
+            }
+
             // Kolom angka wajib di database; dikosongkan di form berarti 0 (belum diisi)
             foreach (['total_nominal_sj', 'qty_unit', 'qty_koli', 'berat'] as $column) {
                 if ($shipment->{$column} === null || $shipment->{$column} === '') {
                     $shipment->{$column} = 0;
                 }
             }
+
+            // ID badan usaha selalu mengikuti teks badan_usaha (ejaan bebas dari laporan/spreadsheet/admin)
+            if (! $shipment->exists || $shipment->isDirty('badan_usaha')) {
+                $shipment->badan_usaha_id = app(BadanUsahaResolver::class)->resolveId($shipment->badan_usaha);
+            }
         });
 
         static::saved(function (CsaShipment $shipment): void {
-            if (self::$suppressCacheFlush) {
+            if (self::$inBulkWrite) {
                 return;
             }
 
             if ($shipment->wasRecentlyCreated || $shipment->wasChanged(self::LOOKUP_FIELDS)) {
                 self::flushLookupCache();
             }
-        });
 
-        static::deleted(function (): void {
-            if (! self::$suppressCacheFlush) {
-                self::flushLookupCache();
+            // Baris diedit/ditambah satu per satu (form, aksi): surat jalan No SJ itu dicocokkan ulang. Proses massal
+            // (upload, sinkron penuh) berjalan di dalam bulkWrite dan menyinkronkan sendiri di akhir
+            if ($shipment->wasRecentlyCreated || $shipment->wasChanged(self::PAIRING_FIELDS)) {
+                app(TrackingOrderShipmentSyncService::class)->syncNoSj(
+                    [$shipment->no_sj, $shipment->getOriginal('no_sj')],
+                );
             }
         });
+
+        static::deleted(function (CsaShipment $shipment): void {
+            if (! self::$inBulkWrite) {
+                self::flushLookupCache();
+                app(TrackingOrderShipmentSyncService::class)->syncNoSj([$shipment->no_sj]);
+            }
+        });
+    }
+
+    /**
+     * Badan usaha master hasil terjemahan kolom teks badan_usaha.
+     *
+     * @return BelongsTo<BadanUsaha, $this>
+     */
+    public function badanUsaha(): BelongsTo
+    {
+        return $this->belongsTo(BadanUsaha::class);
+    }
+
+    /**
+     * Surat jalan yang tertaut ke baris ini (bukti terimanya).
+     *
+     * @return BelongsTo<TrackingOrder, $this>
+     */
+    public function trackingOrder(): BelongsTo
+    {
+        return $this->belongsTo(TrackingOrder::class);
+    }
+
+    public function hasSjFilledValue(string $column): bool
+    {
+        $written = $this->sj_filled_values[$column] ?? null;
+        $current = $this->getAttribute($column);
+
+        return $written !== null && $written === ($current instanceof CarbonInterface ? $current->toDateString() : $current);
+    }
+
+    /** @param list<string> $columns */
+    public function releaseSjFilledValues(array $columns): void
+    {
+        $written = $this->sj_filled_values ?? [];
+        $remaining = array_diff_key($written, array_flip($columns));
+
+        if ($remaining !== $written) {
+            $this->sj_filled_values = $remaining === [] ? null : $remaining;
+        }
+    }
+
+    /**
+     * Baris resmi Data Pengiriman yang bisa menjadi pasangan surat jalan: semua sumber kecuali baris lama yang dulu
+     * dibuat otomatis dari surat jalan itu sendiri.
+     *
+     * @param  Builder<static>  $query
+     */
+    #[Scope]
+    protected function ledger(Builder $query): void
+    {
+        $query->where('source', '!=', self::SOURCE_SURAT_JALAN);
+    }
+
+    /**
+     * Terjemahkan ulang teks badan_usaha ke ID master: dipakai migrasi (backfill) dan setiap ejaan di master
+     * Badan Usaha berubah. Satu UPDATE per ejaan, bukan per baris.
+     *
+     * @return list<string> No SJ baris yang ID badan usahanya berubah
+     */
+    public static function syncBadanUsahaIds(): array
+    {
+        $resolver = app(BadanUsahaResolver::class);
+        $changedSjNumbers = [];
+
+        $spellings = DB::table('csa_shipments')
+            ->whereNotNull('badan_usaha')
+            ->distinct()
+            ->pluck('badan_usaha');
+
+        foreach ($spellings as $spelling) {
+            $id = $resolver->resolveId($spelling);
+
+            $outdated = DB::table('csa_shipments')
+                ->where('badan_usaha', $spelling)
+                ->where(fn ($query) => $id === null
+                    ? $query->whereNotNull('badan_usaha_id')
+                    : $query->whereNull('badan_usaha_id')->orWhere('badan_usaha_id', '!=', $id));
+
+            array_push($changedSjNumbers, ...(clone $outdated)->whereNotNull('no_sj')->distinct()->pluck('no_sj')->all());
+            $outdated->update(['badan_usaha_id' => $id]);
+        }
+
+        return array_values(array_unique($changedSjNumbers));
     }
 
     /**
@@ -204,22 +328,23 @@ class CsaShipment extends Model
     }
 
     /**
-     * Tahan invalidasi cache selama proses import massal, lalu segarkan sekali di akhir.
+     * Proses massal (import, sinkron penuh): tahan invalidasi cache dan pencocokan ulang surat jalan per baris; cache
+     * disegarkan sekali di akhir dan proses itu menyinkronkan surat jalannya sendiri.
      *
      * @template TReturn
      *
      * @param  Closure(): TReturn  $callback
      * @return TReturn
      */
-    public static function withoutLookupCacheFlush(Closure $callback): mixed
+    public static function bulkWrite(Closure $callback): mixed
     {
-        $previous = self::$suppressCacheFlush;
-        self::$suppressCacheFlush = true;
+        $previous = self::$inBulkWrite;
+        self::$inBulkWrite = true;
 
         try {
             return $callback();
         } finally {
-            self::$suppressCacheFlush = $previous;
+            self::$inBulkWrite = $previous;
             if (! $previous) {
                 self::flushLookupCache();
             }

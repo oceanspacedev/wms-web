@@ -2,307 +2,511 @@
 
 namespace App\Services;
 
+use App\Models\BadanUsaha;
 use App\Models\CsaShipment;
+use App\Models\DealerAlias;
 use App\Models\TrackingOrder;
-use App\Models\WarehouseMapping;
+use App\Models\User;
+use Closure;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 /**
- * Menyinkronkan data Surat Jalan (TrackingOrder) ke Data Pengiriman (CsaShipment) berdasarkan Nomor SJ.
- * Mengisi baris baru bila data CSA belum di-upload, serta melengkapi kolom kosong tanpa menimpa data CSA atau isian admin.
+ * Relasi Surat Jalan (TrackingOrder) ↔ Data Pengiriman (CsaShipment), disimpan di csa_shipments.tracking_order_id.
+ *
+ * Tautan otomatis hanya dibuat bila keempat kunci cocok: No SJ, badan usaha, nama dealer (mirip ≥ 80%), dan harga
+ * (selisih maks. 1%; baris CSA dicatat tanpa PPN, jadi nominalnya × 1,11). Baris kembar pengiriman yang sama
+ * (No SJ, badan usaha, dan tanggal kirim sama, dealer mirip, nominal 0) ikut ditautkan. Selain itu admin yang
+ * menautkan atau melepas; setelah admin turun tangan, pasangan surat jalan itu dikunci dari sinkron otomatis.
+ *
+ * Baris yang tertaut dilengkapi kolom bukti terima yang masih kosong (alamat kirim, kota, ekspedisi INTERNAL, status
+ * pengiriman, tanggal diterima). Tautan dilepas: isian yang persis berasal dari surat jalan itu dikosongkan lagi.
  */
 class TrackingOrderShipmentSyncService
 {
-    /** @var array<string, ?WarehouseMapping> */
-    private array $mappingCache = [];
+    /** Laporan CSA mencatat nominal tanpa PPN 11%; nota dan spreadsheet sudah termasuk PPN. */
+    public const PPN_FACTOR = 1.11;
 
-    public function syncOrder(TrackingOrder $order): string
+    /**
+     * Satu surat jalan disimpan: tautan otomatisnya dinilai ulang. Kunci (No SJ/badan usaha) diubah orang:
+     * tautan lama yang tidak lagi sesuai dilepas dan kunci admin dibuka supaya dicocokkan dari kunci baru.
+     */
+    public function syncOrder(TrackingOrder $order, bool $keyChanged = false): bool
     {
-        $noSj = trim((string) $order->no_sj);
-        if ($noSj === '') {
-            return 'skipped';
-        }
+        $numbers = array_values(array_unique(array_filter([$order->no_sj, $order->getRawOriginal('no_sj')], 'filled')));
+        CsaShipment::bulkWrite(fn () => $this->relink($numbers, changedOrderId: $keyChanged ? $order->id : null));
+        $order->refresh();
 
-        $payload = $this->extractPayload($order, $noSj);
-        $existing = CsaShipment::query()->where('no_sj', $noSj)->get();
-
-        if ($existing->isEmpty()) {
-            CsaShipment::create([
-                'source' => CsaShipment::SOURCE_SURAT_JALAN,
-                'no_sj' => $noSj,
-                'tanggal_order' => $payload['tanggal_order'],
-                'tanggal_kirim' => $payload['tanggal_kirim'],
-                'kode_gudang' => $payload['kode_gudang'],
-                'nama_gudang' => $payload['nama_gudang'],
-                'target_sheet' => $payload['target_sheet'],
-                'tujuan_dealer' => $payload['tujuan_dealer'],
-                'alamat_kirim' => $payload['alamat_kirim'],
-                'nama_kota' => $payload['nama_kota'],
-                'nama_ekspedisi' => $payload['nama_ekspedisi'],
-                'reff_note' => $payload['reff_note'],
-                'total_nominal_sj' => $payload['total_nominal_sj'],
-                'qty_unit' => 0,
-                'qty_koli' => 0,
-                'berat' => 0,
-                'status_pengiriman' => $payload['status_pengiriman'],
-                'tanggal_diterima' => $payload['tanggal_diterima'],
-                'is_synced' => false,
-                'already_in_sheet' => false,
-            ]);
-
-            return 'created';
-        }
-
-        $updatedAny = false;
-        foreach ($existing as $shipment) {
-            if ($this->fillShipmentFromPayload($shipment, $payload)) {
-                $updatedAny = true;
-            }
-        }
-
-        return $updatedAny ? 'updated' : 'skipped';
+        return $order->linkedShipments()->exists();
     }
 
     /**
-     * Sinkronisasi massal seluruh Surat Jalan ke Data Pengiriman (untuk data lama maupun setelah reset/upload).
-     *
-     * @return array{created: int, updated: int, skipped: int}
+     * @return array{linked: int, unlinked: int, guessed: int}
      */
     public function syncAll(?string $cabangScope = null): array
     {
-        $stats = ['created' => 0, 'updated' => 0, 'skipped' => 0];
-        $normalizedScope = filled($cabangScope) ? strtoupper(trim((string) $cabangScope)) : null;
+        $stats = ['linked' => 0, 'unlinked' => 0, 'guessed' => 0];
 
-        CsaShipment::withoutLookupCacheFlush(function () use (&$stats, $normalizedScope): void {
+        CsaShipment::bulkWrite(function () use (&$stats, $cabangScope): void {
             TrackingOrder::query()
-                ->with('depo:id,kode,nama')
-                ->whereNotNull('no_sj')
-                ->where('no_sj', '!=', '')
-                ->orderBy('id')
-                ->chunkById(200, function (Collection $orders) use (&$stats, $normalizedScope): void {
-                    $filtered = $normalizedScope === null
-                        ? $orders
-                        : $orders->filter(function (TrackingOrder $order) use ($normalizedScope): bool {
-                            $payload = $this->extractPayload($order, trim((string) $order->no_sj));
-
-                            return strtoupper(trim((string) $payload['target_sheet'])) === $normalizedScope;
-                        });
-
-                    $sjNumbers = $filtered
-                        ->pluck('no_sj')
-                        ->map(fn ($sj): string => trim((string) $sj))
-                        ->filter()
-                        ->unique()
-                        ->values()
-                        ->all();
-
-                    if ($sjNumbers === []) {
-                        return;
+                ->select('no_sj')->distinct()->where('no_sj', '!=', '')
+                ->when(filled($cabangScope), fn ($query) => $query->whereIn('no_sj', CsaShipment::query()->select('no_sj')->where('target_sheet', $cabangScope)))
+                ->chunkById(200, function (Collection $numbers) use (&$stats, $cabangScope): void {
+                    foreach ($this->relink($numbers->pluck('no_sj')->all(), $cabangScope) as $key => $count) {
+                        $stats[$key] += $count;
                     }
-
-                    $shipmentsBySj = CsaShipment::query()
-                        ->whereIn('no_sj', $sjNumbers)
-                        ->get()
-                        ->groupBy(fn (CsaShipment $shipment): string => trim((string) $shipment->no_sj));
-
-                    foreach ($filtered as $order) {
-                        $noSj = trim((string) $order->no_sj);
-                        if ($noSj === '') {
-                            $stats['skipped']++;
-
-                            continue;
-                        }
-
-                        $payload = $this->extractPayload($order, $noSj);
-                        /** @var Collection<int, CsaShipment>|null $existing */
-                        $existing = $shipmentsBySj->get($noSj);
-
-                        if ($existing === null || $existing->isEmpty()) {
-                            $created = CsaShipment::create([
-                                'source' => CsaShipment::SOURCE_SURAT_JALAN,
-                                'no_sj' => $noSj,
-                                'tanggal_order' => $payload['tanggal_order'],
-                                'tanggal_kirim' => $payload['tanggal_kirim'],
-                                'kode_gudang' => $payload['kode_gudang'],
-                                'nama_gudang' => $payload['nama_gudang'],
-                                'target_sheet' => $payload['target_sheet'],
-                                'tujuan_dealer' => $payload['tujuan_dealer'],
-                                'alamat_kirim' => $payload['alamat_kirim'],
-                                'nama_kota' => $payload['nama_kota'],
-                                'nama_ekspedisi' => $payload['nama_ekspedisi'],
-                                'reff_note' => $payload['reff_note'],
-                                'total_nominal_sj' => $payload['total_nominal_sj'],
-                                'qty_unit' => 0,
-                                'qty_koli' => 0,
-                                'berat' => 0,
-                                'status_pengiriman' => $payload['status_pengiriman'],
-                                'tanggal_diterima' => $payload['tanggal_diterima'],
-                                'is_synced' => false,
-                                'already_in_sheet' => false,
-                            ]);
-
-                            $shipmentsBySj->put($noSj, collect([$created]));
-                            $stats['created']++;
-
-                            continue;
-                        }
-
-                        $updatedAny = false;
-                        foreach ($existing as $shipment) {
-                            if ($this->fillShipmentFromPayload($shipment, $payload)) {
-                                $updatedAny = true;
-                            }
-                        }
-
-                        $stats[$updatedAny ? 'updated' : 'skipped']++;
-                    }
-                });
+                }, 'no_sj');
         });
 
         return $stats;
     }
 
     /**
-     * Lengkapi kolom kosong pada daftar No SJ hasil upload CSA/TO dari Surat Jalan yang sudah tercatat lebih dulu.
+     * @param  list<?string>  $sjNumbers
+     */
+    public function syncNoSj(array $sjNumbers): void
+    {
+        $numbers = array_values(array_unique(array_filter(array_map(fn ($sj): string => trim((string) $sj), $sjNumbers), 'filled')));
+        if ($numbers !== []) {
+            CsaShipment::bulkWrite(function () use ($numbers): void {
+                foreach (array_chunk($numbers, 200) as $chunk) {
+                    $this->relink($chunk);
+                }
+            });
+        }
+    }
+
+    /**
+     * Admin menautkan baris ke surat jalan ini (memindahkannya dari surat jalan lain bila perlu). Badan usaha surat
+     * jalan mengikuti baris yang dipilih, dan pasangannya dikunci dari sinkron otomatis.
      *
-     * @param  list<string>  $sjNumbers
+     * @param  Collection<int, CsaShipment>  $shipments
      */
-    public function fillEmptyFromTrackingOrders(array $sjNumbers): int
+    public function link(TrackingOrder $order, Collection $shipments, ?User $by = null, bool $rememberDealer = false): void
     {
-        $cleanSjs = array_values(array_unique(array_filter(array_map(fn ($sj): string => trim((string) $sj), $sjNumbers))));
-        if ($cleanSjs === []) {
-            return 0;
-        }
+        $this->changePair($order, function (TrackingOrder $locked) use ($shipments, $by, $rememberDealer): void {
+            $ids = $shipments->pluck('id')->unique()->values()->all();
+            $selected = CsaShipment::query()->ledger()->visibleTo($by)
+                ->whereKey($ids)->where('no_sj', $locked->no_sj)->orderBy('id')->lockForUpdate()->get();
 
-        $ordersBySj = TrackingOrder::query()
-            ->with('depo:id,kode,nama')
-            ->whereIn('no_sj', $cleanSjs)
-            ->orderByDesc('id')
-            ->get()
-            ->unique(fn (TrackingOrder $order): string => trim((string) $order->no_sj))
-            ->keyBy(fn (TrackingOrder $order): string => trim((string) $order->no_sj));
-
-        if ($ordersBySj->isEmpty()) {
-            return 0;
-        }
-
-        $updated = 0;
-        $shipments = CsaShipment::query()
-            ->whereIn('no_sj', $ordersBySj->keys()->all())
-            ->get();
-
-        foreach ($shipments as $shipment) {
-            $order = $ordersBySj->get(trim((string) $shipment->no_sj));
-            if (! $order) {
-                continue;
+            if ($selected->isEmpty() || $selected->count() !== count($ids)) {
+                throw ValidationException::withMessages(['shipment_ids' => 'Pilihan pengiriman sudah berubah. Buka kembali daftar pasangan.']);
             }
 
-            $payload = $this->extractPayload($order, trim((string) $shipment->no_sj));
-            if ($this->fillShipmentFromPayload($shipment, $payload)) {
-                $updated++;
+            $companies = $selected->pluck('badan_usaha_id')->merge($locked->linkedShipments()->pluck('badan_usaha_id'))->filter()->unique();
+            if ($companies->count() > 1) {
+                throw ValidationException::withMessages(['shipment_ids' => 'Pilih pengiriman dari satu badan usaha. Lepas pasangan yang keliru terlebih dahulu.']);
             }
-        }
 
-        return $updated;
+            foreach ($selected as $shipment) {
+                if ($shipment->tracking_order_id !== null && $shipment->tracking_order_id !== $locked->id) {
+                    $previous = $shipment->trackingOrder;
+                    if ($by !== null && ! $previous->isVisibleTo($by)) {
+                        throw ValidationException::withMessages(['shipment_ids' => 'Pasangan ini perlu ditangani oleh admin yang berwenang atas kedua surat jalan.']);
+                    }
+                    $this->detach($previous, $shipment);
+                }
+
+                $shipment->forceFill([
+                    'tracking_order_id' => $locked->id,
+                    'link_source' => CsaShipment::LINK_ADMIN,
+                    'linked_at' => now(),
+                    'linked_by' => $by?->id,
+                ])->save();
+            }
+
+            if ($companies->isNotEmpty() && $this->knownBadanUsahaId($locked) === null) {
+                $locked->forceFill(['badan_usaha_id' => $companies->first(), 'badan_usaha_source' => BadanUsaha::SOURCE_ADMIN]);
+            }
+
+            $locked->forceFill(['bukan_csa_at' => null, 'bukan_csa_by' => null]);
+            $locked->lockPair($by);
+
+            if ($rememberDealer) {
+                foreach ($selected->pluck('tujuan_dealer')->unique() as $reportDealer) {
+                    DealerAlias::remember($locked->nama_dealer, $reportDealer, DealerAlias::SOURCE_LINK, $by);
+                }
+            }
+        });
     }
 
     /**
-     * @return array{
-     *     no_sj: string,
-     *     tanggal_order: ?string,
-     *     tanggal_kirim: ?string,
-     *     kode_gudang: string,
-     *     nama_gudang: ?string,
-     *     target_sheet: string,
-     *     has_depo: bool,
-     *     tujuan_dealer: ?string,
-     *     alamat_kirim: ?string,
-     *     nama_kota: ?string,
-     *     nama_ekspedisi: string,
-     *     reff_note: ?string,
-     *     total_nominal_sj: float,
-     *     status_pengiriman: ?string,
-     *     tanggal_diterima: ?string
-     * }
+     * Admin melepas baris dari surat jalan ini: isian dari surat jalan ini dikosongkan dan pasangannya dikunci,
+     * supaya sinkron otomatis tidak menautkannya lagi.
+     *
+     * @param  Collection<int, CsaShipment>  $shipments
      */
-    private function extractPayload(TrackingOrder $order, string $noSj): array
+    public function unlink(TrackingOrder $order, Collection $shipments, ?User $by = null): void
     {
-        $depo = $order->relationLoaded('depo') ? $order->depo : $order->depo()->first();
-        $mapping = $depo ? $this->resolveWarehouseMapping((string) $depo->kode) : null;
+        $this->changePair($order, function (TrackingOrder $locked) use ($shipments, $by): void {
+            $ids = $shipments->pluck('id')->unique()->values()->all();
+            $selected = $locked->linkedShipments()->visibleTo($by)->whereKey($ids)->orderBy('id')->lockForUpdate()->get();
+            if ($selected->isEmpty() || $selected->count() !== count($ids)) {
+                throw ValidationException::withMessages(['shipment_ids' => 'Pasangan sudah berubah. Buka kembali daftar pasangan.']);
+            }
 
-        $kodeGudang = $depo && filled($depo->kode)
-            ? strtoupper(trim((string) $depo->kode))
-            : 'SURAT_JALAN';
-        $namaGudang = $mapping?->csa_name
-            ?: ($depo && filled($depo->nama) ? strtoupper(trim((string) $depo->nama)) : null);
-        $targetSheet = $mapping?->target_sheet
-            ?: ($depo && filled($depo->nama) ? strtoupper(trim((string) $depo->nama)) : 'SURAT JALAN');
+            foreach ($selected as $shipment) {
+                $this->detach($locked, $shipment);
+            }
 
-        $alamat = $this->resolveAlamatKirim($order->alamat_dealer, $order->address);
-        $namaKota = $this->extractCity($order->address, $order->alamat_dealer);
-
-        $isDelivered = filled($order->nama_penerima) || filled($order->foto_penerima);
-        $statusPengiriman = $isDelivered ? 'Sudah Diterima' : null;
-        $tanggalDiterima = $isDelivered
-            ? ($order->tanggal_pengiriman ?? $order->created_at)?->toDateString()
-            : null;
-
-        return [
-            'no_sj' => $noSj,
-            'tanggal_order' => $order->tanggal_nota?->toDateString(),
-            'tanggal_kirim' => ($order->tanggal_pengiriman ?? $order->tanggal_nota ?? $order->created_at)?->toDateString(),
-            'kode_gudang' => $kodeGudang,
-            'nama_gudang' => $namaGudang,
-            'target_sheet' => $targetSheet,
-            'has_depo' => $depo !== null,
-            'tujuan_dealer' => filled($order->nama_dealer) ? trim((string) $order->nama_dealer) : null,
-            'alamat_kirim' => $alamat,
-            'nama_kota' => $namaKota,
-            'nama_ekspedisi' => 'INTERNAL',
-            'reff_note' => filled($order->notes) ? trim((string) $order->notes) : null,
-            'total_nominal_sj' => max(0.0, (float) ($order->jumlah_value_nota ?? 0)),
-            'status_pengiriman' => $statusPengiriman,
-            'tanggal_diterima' => $tanggalDiterima,
-        ];
+            $locked->lockPair($by);
+        });
     }
 
     /**
-     * @param  array<string, mixed>  $payload
+     * Admin mengembalikan surat jalan ke pencocokan otomatis: kunci dibuka, tautan admin dilepas, lalu dicocokkan ulang.
      */
-    private function fillShipmentFromPayload(CsaShipment $shipment, array $payload): bool
+    public function unlock(TrackingOrder $order, ?User $by = null): void
     {
-        foreach (['tujuan_dealer', 'alamat_kirim', 'nama_kota', 'nama_ekspedisi', 'reff_note', 'status_pengiriman'] as $textColumn) {
-            if (blank($shipment->{$textColumn}) && filled($payload[$textColumn] ?? null)) {
-                $shipment->{$textColumn} = $payload[$textColumn];
+        $this->changePair($order, function (TrackingOrder $locked) use ($by): void {
+            $rows = $locked->linkedShipments()->orderBy('id')->lockForUpdate()->get();
+            $branch = $by?->cabangScope();
+            if ($branch !== null && $rows->contains(fn (CsaShipment $row): bool => $row->target_sheet !== $branch)) {
+                throw ValidationException::withMessages(['shipment_ids' => 'Pasangan lintas cabang perlu ditangani oleh admin pusat.']);
             }
-        }
 
-        foreach (['tanggal_order', 'tanggal_kirim', 'tanggal_diterima'] as $dateColumn) {
-            if ($shipment->{$dateColumn} === null && $payload[$dateColumn] !== null) {
-                $shipment->{$dateColumn} = $payload[$dateColumn];
+            foreach ($rows as $shipment) {
+                $this->detach($locked, $shipment);
             }
-        }
 
-        if ((float) $shipment->total_nominal_sj <= 0 && (float) $payload['total_nominal_sj'] > 0) {
-            $shipment->total_nominal_sj = $payload['total_nominal_sj'];
-        }
+            $locked->forceFill(['pair_locked_at' => null, 'pair_locked_by' => null])->saveQuietly();
+        });
+    }
 
-        $isPlaceholderOrigin = in_array((string) $shipment->kode_gudang, ['', 'SURAT_JALAN', 'MANUAL'], true);
-        if (! empty($payload['has_depo']) && $isPlaceholderOrigin) {
-            $shipment->kode_gudang = $payload['kode_gudang'];
-            $shipment->nama_gudang = $payload['nama_gudang'];
-            if (in_array((string) $shipment->target_sheet, ['', 'SURAT JALAN', 'MANUAL'], true)) {
-                $shipment->target_sheet = $payload['target_sheet'];
-            }
-        }
+    /** @param Closure(TrackingOrder): void $change */
+    private function changePair(TrackingOrder $order, Closure $change): void
+    {
+        CsaShipment::bulkWrite(fn () => DB::transaction(function () use ($order, $change): void {
+            $locked = TrackingOrder::query()->lockForUpdate()->findOrFail($order->id);
+            $change($locked);
+            $this->syncNoSj([$locked->no_sj]);
+        }, 3));
 
-        if (! $shipment->isDirty()) {
+        $order->refresh();
+    }
+
+    /**
+     * Pasangan otomatis sah: No SJ dan badan usaha sama, dealer mirip, dan harga sama.
+     */
+    public static function isFullMatch(TrackingOrder $order, CsaShipment $shipment, ?int $badanUsahaId): bool
+    {
+        return $shipment->source !== CsaShipment::SOURCE_SURAT_JALAN
+            && self::sjKey($shipment->no_sj) === self::sjKey($order->no_sj)
+            && $shipment->badan_usaha_id !== null
+            && ($badanUsahaId === null || $shipment->badan_usaha_id === $badanUsahaId)
+            && DealerMatcher::isSameDealer($order->nama_dealer, $shipment->tujuan_dealer)
+            && self::isSamePrice((float) $order->jumlah_value_nota, $shipment);
+    }
+
+    /**
+     * Nominal nota sama dengan nominal baris: langsung, atau × 1,11 untuk baris laporan CSA (tanpa PPN).
+     */
+    public static function isSamePrice(float $nota, CsaShipment $shipment): bool
+    {
+        $nominal = (float) $shipment->total_nominal_sj;
+
+        return DealerMatcher::isSameNominal($nota, $nominal)
+            || ($shipment->source === CsaShipment::SOURCE_CSA && DealerMatcher::isSameNominal($nota, $nominal * self::PPN_FACTOR));
+    }
+
+    /** Satu penjualan yang juga tercatat di spreadsheet cabang. */
+    public static function isSpreadsheetCopy(CsaShipment $sale, CsaShipment $sheet): bool
+    {
+        if ($sale->source !== CsaShipment::SOURCE_CSA || $sheet->source !== CsaShipment::SOURCE_SPREADSHEET
+            || $sale->badan_usaha_id === null || $sale->badan_usaha_id !== $sheet->badan_usaha_id
+            || self::sjKey($sale->no_sj) !== self::sjKey($sheet->no_sj)
+            || $sale->target_sheet !== $sheet->target_sheet
+            || $sale->tanggal_kirim === null || $sheet->tanggal_kirim === null || ! $sale->tanggal_kirim->isSameDay($sheet->tanggal_kirim)
+            || ! DealerMatcher::isSameDealer($sheet->tujuan_dealer, $sale->tujuan_dealer)) {
             return false;
         }
 
-        $shipment->save();
+        $amount = (float) $sheet->total_nominal_sj;
+        $net = (float) $sale->total_nominal_sj;
+        $gross = $net * self::PPN_FACTOR;
 
-        return true;
+        return $amount === 0.0 || round($amount) === round($net) || abs($amount - $gross) <= max(2, $gross * 0.005);
+    }
+
+    /**
+     * Baca semua surat jalan untuk setiap nomor, termasuk yang masuk lebih dulu atau ada di cabang lain.
+     * Kunci baris sampai keputusan tersimpan supaya impor tidak menimpa pilihan admin yang bersamaan.
+     *
+     * @param  list<string>  $numbers
+     * @return array{linked: int, unlinked: int, guessed: int}
+     */
+    private function relink(array $numbers, ?string $cabangScope = null, ?int $changedOrderId = null): array
+    {
+        return DB::transaction(function () use ($numbers, $cabangScope, $changedOrderId): array {
+            $orders = TrackingOrder::query()->whereIn('no_sj', $numbers)
+                ->when($changedOrderId !== null, fn ($query) => $query->orWhere('id', $changedOrderId))
+                ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $rows = CsaShipment::query()
+                ->whereIn('no_sj', $numbers)->orWhereIntegerInRaw('tracking_order_id', $orders->modelKeys())
+                ->orderBy('id')->lockForUpdate()->get();
+            $changedOrder = $orders->get($changedOrderId);
+            if ($changedOrder !== null) {
+                $this->releaseStaleLinks($changedOrder, $rows->where('tracking_order_id', $changedOrderId));
+            }
+
+            return $this->reconcile($orders, $rows, $cabangScope);
+        }, 3);
+    }
+
+    /**
+     * @param  Collection<int, TrackingOrder>  $orders
+     * @param  Collection<int, CsaShipment>  $rows
+     * @return array{linked: int, unlinked: int, guessed: int}
+     */
+    private function reconcile(Collection $orders, Collection $rows, ?string $cabangScope): array
+    {
+        $stats = ['linked' => 0, 'unlinked' => 0, 'guessed' => 0];
+        $rowsBySj = $rows->where('source', '!=', CsaShipment::SOURCE_SURAT_JALAN)
+            ->groupBy(fn (CsaShipment $row): string => self::sjKey($row->no_sj));
+        $proposals = [];
+        $claims = [];
+
+        foreach ($orders as $order) {
+            if ($order->pair_locked_at !== null || $order->bukan_csa_at !== null) {
+                continue;
+            }
+
+            $candidates = $rowsBySj->get(self::sjKey($order->no_sj), collect());
+            $matches = $this->match($order, $candidates);
+            $proposals[$order->id] = $matches->filter(fn (CsaShipment $row): bool => $row->tracking_order_id === null
+                || ($row->link_source === CsaShipment::LINK_AUTO && $orders->has($row->tracking_order_id) && $orders[$row->tracking_order_id]->pair_locked_at === null));
+
+            foreach ($proposals[$order->id] as $row) {
+                $claims[$row->id] = ($claims[$row->id] ?? 0) + 1;
+            }
+        }
+
+        $desired = [];
+        foreach ($proposals as $orderId => $matches) {
+            if ($matches->contains(fn (CsaShipment $row): bool => $claims[$row->id] > 1)
+                || ! $matches->contains(fn (CsaShipment $row): bool => (float) $row->total_nominal_sj > 0)) {
+                continue;
+            }
+            foreach ($matches as $row) {
+                $desired[$row->id] = $orderId;
+            }
+        }
+
+        $localRows = filled($cabangScope) ? $rows->where('target_sheet', $cabangScope) : $rows;
+        $touched = [];
+        $companies = [];
+        foreach ($localRows as $row) {
+            $owner = $orders->get($row->tracking_order_id);
+            if ($owner !== null && ($owner->pair_locked_at !== null || $row->link_source === CsaShipment::LINK_ADMIN)) {
+                $this->fillShipment($row, $owner);
+
+                continue;
+            }
+
+            $orderId = $desired[$row->id] ?? null;
+            if ($owner !== null && $row->link_source === CsaShipment::LINK_AUTO && $owner->id !== $orderId) {
+                $this->detach($owner, $row);
+                $touched[$owner->id] = true;
+                $stats['unlinked']++;
+            }
+
+            if ($orderId === null) {
+                continue;
+            }
+
+            if ($row->tracking_order_id !== $orderId) {
+                $row->forceFill([
+                    'tracking_order_id' => $orderId,
+                    'link_source' => CsaShipment::LINK_AUTO,
+                    'linked_at' => now(),
+                    'linked_by' => null,
+                ])->save();
+                $stats['linked']++;
+            }
+
+            $touched[$orderId] = true;
+            $companies[$orderId] = $row->badan_usaha_id;
+            $this->fillShipment($row, $orders[$orderId]);
+        }
+
+        foreach ($orders as $order) {
+            if ($order->pair_locked_at === null && ($cabangScope === null || isset($touched[$order->id]))) {
+                $stats['guessed'] += $this->applyGuessedBadanUsaha($order, $companies[$order->id] ?? null) ? 1 : 0;
+            }
+        }
+
+        return $stats;
+    }
+
+    /**
+     * Baris pasangan satu surat jalan. Badan usaha surat jalan belum diketahui (atau hanya
+     * tebakan): pasangan penuh harus menunjuk tepat satu badan usaha. Baris kembar yang ikut: badan usaha dan
+     * tanggal kirim sama dengan pasangan penuh, dealer mirip, nominal 0 (spreadsheet yang belum diisi harganya).
+     *
+     * @param  Collection<int, CsaShipment>  $rows  baris dengan No SJ yang sama
+     * @return Collection<int, CsaShipment>
+     */
+    private function match(TrackingOrder $order, Collection $rows): Collection
+    {
+        $knownBadanUsahaId = $this->knownBadanUsahaId($order);
+        $full = $rows->filter(fn (CsaShipment $row): bool => self::isFullMatch($order, $row, $knownBadanUsahaId));
+        if ($full->count() > 2 || $full->pluck('badan_usaha_id')->unique()->count() !== 1) {
+            return collect();
+        }
+
+        $sale = $full->firstWhere('source', CsaShipment::SOURCE_CSA);
+        if ($full->count() === 2) {
+            $sheet = $full->firstWhere('source', CsaShipment::SOURCE_SPREADSHEET);
+
+            return $sale !== null && $sheet !== null && self::isSpreadsheetCopy($sale, $sheet) ? $full : collect();
+        }
+        if ($sale === null) {
+            return $full;
+        }
+
+        $copies = $rows->filter(fn (CsaShipment $row): bool => (float) $row->total_nominal_sj === 0.0
+            && self::isSpreadsheetCopy($sale, $row) && DealerMatcher::isSameDealer($order->nama_dealer, $row->tujuan_dealer));
+
+        // Hanya satu baris spreadsheet kosong dapat dikenali sebagai salinan penjualan ini.
+        return $copies->count() > 1 ? collect() : $full->merge($copies)->values();
+    }
+
+    /**
+     * Badan usaha yang dipegang saat mencocokkan: dari kurir, admin, atau foto nota. Tebakan dari data pengiriman
+     * tidak dipegang, karena ditebak ulang dari data saat ini.
+     */
+    private function knownBadanUsahaId(TrackingOrder $order): ?int
+    {
+        return $order->badan_usaha_source === BadanUsaha::SOURCE_CSA_MATCH ? null : $order->badan_usaha_id;
+    }
+
+    /**
+     * Badan usaha surat jalan yang belum diketahui diisi dari pasangannya; tebakan lama yang tidak lagi terbukti dibuang.
+     */
+    private function applyGuessedBadanUsaha(TrackingOrder $order, ?int $badanUsahaId): bool
+    {
+        if ($this->knownBadanUsahaId($order) !== null) {
+            return false;
+        }
+
+        $wasEmpty = $order->badan_usaha_id === null;
+        $order->forceFill([
+            'badan_usaha_id' => $badanUsahaId,
+            'badan_usaha_source' => $badanUsahaId !== null ? BadanUsaha::SOURCE_CSA_MATCH : null,
+        ]);
+
+        if ($order->isDirty()) {
+            $order->unsetRelation('badanUsaha');
+            $order->saveQuietly();
+        }
+
+        return $wasEmpty && $badanUsahaId !== null;
+    }
+
+    /**
+     * Lepaskan isian bukti terima sebelum foreign key dikosongkan saat surat jalan dihapus.
+     */
+    public function detachForDeletion(TrackingOrder $order): void
+    {
+        CsaShipment::bulkWrite(function () use ($order): void {
+            foreach ($order->linkedShipments()->orderBy('id')->lockForUpdate()->get() as $row) {
+                $this->detach($order, $row);
+            }
+        });
+    }
+
+    /**
+     * Kunci surat jalan diubah orang: tautan ke baris yang No SJ/badan usahanya tidak lagi sesuai dilepas, dan kunci
+     * admin dibuka supaya surat jalan dicocokkan dari kunci barunya.
+     *
+     * @param  Collection<int, CsaShipment>  $linkedRows
+     */
+    private function releaseStaleLinks(TrackingOrder $order, Collection $linkedRows): void
+    {
+        foreach ($linkedRows as $shipment) {
+            $isStale = self::sjKey($shipment->no_sj) !== self::sjKey($order->no_sj)
+                || ($order->badan_usaha_id !== null && $shipment->badan_usaha_id !== $order->badan_usaha_id);
+
+            if ($isStale) {
+                $this->detach($order, $shipment);
+            }
+        }
+
+        if ($order->pair_locked_at !== null) {
+            $order->forceFill(['pair_locked_at' => null, 'pair_locked_by' => null])->saveQuietly();
+        }
+    }
+
+    /**
+     * Lepas hanya isian yang tercatat ditulis oleh surat jalan dan masih dimiliki pasangan ini.
+     */
+    private function detach(TrackingOrder $order, CsaShipment $shipment): void
+    {
+        if ($shipment->tracking_order_id !== $order->id) {
+            return;
+        }
+
+        foreach (array_keys($shipment->sj_filled_values ?? []) as $column) {
+            if ($shipment->hasSjFilledValue($column)) {
+                $shipment->{$column} = null;
+            }
+        }
+
+        $shipment->forceFill(['tracking_order_id' => null, 'link_source' => null, 'linked_at' => null, 'linked_by' => null, 'sj_filled_values' => null])->save();
+    }
+
+    /**
+     * Isi kolom bukti terima yang masih kosong; status & tanggal diterima hanya kalau sudah ada penerimanya.
+     */
+    private function fillShipment(CsaShipment $shipment, TrackingOrder $order): bool
+    {
+        $written = [];
+
+        foreach ($this->deliveryValues($order) as $column => $value) {
+            $owned = $shipment->hasSjFilledValue($column);
+            if (! $owned && (filled($shipment->{$column}) || blank($value))) {
+                continue;
+            }
+
+            if (filled($value)) {
+                $written[$column] = $value;
+            }
+            $shipment->{$column} = $value;
+        }
+
+        if ($written != ($shipment->sj_filled_values ?? [])) {
+            $shipment->sj_filled_values = $written === [] ? null : $written;
+        }
+
+        return $shipment->isDirty() && $shipment->save();
+    }
+
+    /**
+     * Database mencocokkan No SJ tanpa membedakan huruf besar/kecil; pengelompokan di PHP mengikutinya.
+     */
+    public static function sjKey(?string $noSj): string
+    {
+        return mb_strtoupper(trim((string) $noSj));
+    }
+
+    /**
+     * Nilai bukti terima yang diisikan surat jalan ini ke Data Pengiriman pasangannya. Dipakai juga untuk mengenali
+     * isian yang terlanjur ditulis surat jalan ini ke baris yang ternyata bukan pasangannya.
+     *
+     * @return array<string, ?string>
+     */
+    private function deliveryValues(TrackingOrder $order): array
+    {
+        $isDelivered = filled($order->nama_penerima) || filled($order->foto_penerima);
+
+        return [
+            'alamat_kirim' => $this->resolveAlamatKirim($order->alamat_dealer, $order->address),
+            'nama_kota' => $this->extractCity($order->address, $order->alamat_dealer),
+            'nama_ekspedisi' => 'INTERNAL',
+            'status_pengiriman' => $isDelivered ? CsaShipment::STATUS_RECEIVED : null,
+            'tanggal_diterima' => $isDelivered ? ($order->tanggal_pengiriman ?? $order->created_at)?->toDateString() : null,
+        ];
     }
 
     private function resolveAlamatKirim(?string $alamatDealer, ?string $address): ?string
@@ -369,21 +573,5 @@ class TrackingOrderShipmentSyncService
         }
 
         return null;
-    }
-
-    private function resolveWarehouseMapping(string $code): ?WarehouseMapping
-    {
-        $key = strtoupper(trim($code));
-        if ($key === '') {
-            return null;
-        }
-
-        if (! array_key_exists($key, $this->mappingCache)) {
-            $this->mappingCache[$key] = WarehouseMapping::query()
-                ->where('csa_code', $key)
-                ->first();
-        }
-
-        return $this->mappingCache[$key];
     }
 }

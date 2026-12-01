@@ -79,6 +79,17 @@ return [
         'timeout' => (int) env('OPENAI_COMPATIBLE_TIMEOUT', 45),
     ],
 
+    // Verifikasi foto nota. Provider, model, dan on/off hanya diatur di panel (Pengaturan > AI);
+    // dari .env hanya API key yang dibaca, dan hanya bila di panel masih kosong.
+    'nota_ocr' => [
+        'claude' => [
+            'api_key' => env('ANTHROPIC_API_KEY'),
+        ],
+        'gemini' => [
+            'api_key' => env('GEMINI_API_KEY'),
+        ],
+    ],
+
     // Link download aplikasi mobile WMS (sam-app), dikirim via WhatsApp saat akun baru dibuat
     'wms_app' => [
         'name' => env('WMS_APP_NAME', 'WMS'),

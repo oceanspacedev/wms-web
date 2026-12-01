@@ -4,17 +4,56 @@ namespace App\Filament\Resources\TrackingOrders\Pages;
 
 use App\Filament\Resources\TrackingOrders\TrackingOrderResource;
 use App\Jobs\ExportTrackingOrdersJob;
+use App\Models\TrackingOrder;
 use App\Services\TrackingOrderExporter;
 use Filament\Actions\Action;
 use Filament\Actions\CreateAction;
 use Filament\Actions\Exports\Models\Export;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ListRecords;
+use Filament\Schemas\Components\Tabs\Tab;
 use Filament\Support\Enums\Width;
+use Illuminate\Database\Eloquent\Builder;
 
 class ListTrackingOrders extends ListRecords
 {
     protected static string $resource = TrackingOrderResource::class;
+
+    /**
+     * Status pasangan dengan Data Pengiriman (TrackingOrder::MATCH_*). "Perlu ditindak" = menunggu upload laporan
+     * tidak akan menyelesaikannya: pasangan diragukan, badan usahanya ambigu, atau No SJ tidak ditemukan.
+     *
+     * @return array<string, Tab>
+     */
+    public function getTabs(): array
+    {
+        // Semua tab berangka supaya jumlahnya bisa dicocokkan dengan total tabel
+        $count = fn (string ...$statuses): int => TrackingOrderResource::getEloquentQuery()
+            ->when($statuses !== [], fn (Builder $query): Builder => $query->matchStatus(...$statuses))
+            ->count();
+
+        return [
+            'semua' => Tab::make('Semua')
+                ->badge(fn (): int => $count())
+                ->badgeColor('gray'),
+            'perlu_ditindak' => Tab::make('Perlu ditindak')
+                ->modifyQueryUsing(fn (Builder $query): Builder => $query->matchStatus(...TrackingOrder::MATCH_NEEDS_ACTION))
+                ->badge(fn (): int => $count(...TrackingOrder::MATCH_NEEDS_ACTION))
+                ->badgeColor('danger'),
+            'menunggu' => Tab::make('Menunggu data')
+                ->modifyQueryUsing(fn (Builder $query): Builder => $query->matchStatus(TrackingOrder::MATCH_WAITING))
+                ->badge(fn (): int => $count(TrackingOrder::MATCH_WAITING))
+                ->badgeColor('gray'),
+            'cocok' => Tab::make('Berpasangan')
+                ->modifyQueryUsing(fn (Builder $query): Builder => $query->matchStatus(TrackingOrder::MATCH_MATCHED))
+                ->badge(fn (): int => $count(TrackingOrder::MATCH_MATCHED))
+                ->badgeColor('success'),
+            'bukan_csa' => Tab::make('Bukan CSA')
+                ->modifyQueryUsing(fn (Builder $query): Builder => $query->matchStatus(TrackingOrder::MATCH_NON_CSA))
+                ->badge(fn (): int => $count(TrackingOrder::MATCH_NON_CSA))
+                ->badgeColor('info'),
+        ];
+    }
 
     protected function getHeaderActions(): array
     {

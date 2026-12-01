@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\PurchaseOrder;
 use App\Models\TrackingOrder;
 use App\Models\User;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Spatie\Permission\Models\Role;
@@ -130,6 +131,20 @@ class HomeApiTest extends TestCase
         $this->getJson('/api/home/today?limit=999')
             ->assertOk()
             ->assertJsonCount(7, 'data.tracking_orders.items');
+    }
+
+    public function test_home_loads_depo_and_badan_usaha_of_its_items_without_a_query_per_surat_jalan(): void
+    {
+        $user = $this->actAsUser();
+        foreach (['SJ-TODAY-01', 'SJ-TODAY-02'] as $noSj) {
+            TrackingOrder::create(['no_sj' => $noSj, 'nama_dealer' => 'Dealer', 'tanggal_pengiriman' => '2026-10-27', 'user_id' => $user->id]);
+        }
+        Model::preventLazyLoading();
+        $this->beforeApplicationDestroyed(fn () => Model::preventLazyLoading(false));
+
+        $response = $this->getJson('/api/home/today');
+
+        $response->assertOk()->assertJsonCount(2, 'data.tracking_orders.items');
     }
 
     public function test_super_admin_sees_todays_records_of_every_user(): void
