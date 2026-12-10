@@ -2,11 +2,16 @@
 
 namespace App\Providers;
 
+use App\Filament\Resources\CsaShipments\Pages\ListCsaShipments;
+use App\Filament\Resources\CsaShipments\Tables\DataPengirimanTable;
 use App\Services\DealerAliasRegistry;
 use App\Services\NotaOcr\ClaudeNotaExtractor;
 use App\Services\NotaOcr\GeminiNotaExtractor;
 use App\Services\NotaOcr\NotaExtractor;
 use App\Services\NotaOcr\NotaOcrSettings;
+use Filament\Support\Facades\FilamentView;
+use Filament\Tables\Columns\Column;
+use Filament\Tables\View\TablesRenderHook;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -73,5 +78,31 @@ class AppServiceProvider extends ServiceProvider
                 || $user?->can('view_scramble')
             );
         });
+
+        FilamentView::registerRenderHook(
+            TablesRenderHook::HEADER_CELL,
+            function (array $data): string {
+                $column = $data['column'] ?? null;
+                $isReordering = (bool) ($data['isReordering'] ?? false);
+
+                if ($isReordering || ! $column instanceof Column || $column->getName() !== 'tujuan_dealer') {
+                    return '';
+                }
+
+                $livewire = $column->getLivewire();
+                $activeValues = array_values(array_filter(
+                    (array) data_get($livewire, 'tableFilters.tujuan_dealer.values', []),
+                    fn ($value): bool => filled($value),
+                ));
+
+                return view('filament.csa-shipments.dealer-header-cell', [
+                    'column' => $column,
+                    'livewire' => $livewire,
+                    'activeValues' => $activeValues,
+                    'initialOptions' => array_values(DataPengirimanTable::dealerOptions()),
+                ])->render();
+            },
+            scopes: ListCsaShipments::class,
+        );
     }
 }

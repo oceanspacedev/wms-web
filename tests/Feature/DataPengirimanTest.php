@@ -1053,6 +1053,9 @@ class DataPengirimanTest extends TestCase
         $atlantis = $this->shipment('SJ-ATL-01', 'CIREBON', [
             'tujuan_dealer' => 'CV. ATLANTIS JAYA PRATAMA',
         ]);
+        $depo = $this->shipment('SJ-DEP-01', 'JAKARTA', [
+            'tujuan_dealer' => 'DEPO SEMARANG',
+        ]);
         $other = $this->shipment('SJ-OTH-01', 'BANDUNG', [
             'tujuan_dealer' => 'TOKO BINTANG SELULAR',
         ]);
@@ -1063,10 +1066,18 @@ class DataPengirimanTest extends TestCase
         );
 
         Livewire::test(ListCsaShipments::class)
-            ->assertCanSeeTableRecords([$atlantis, $other])
-            ->filterTable('tujuan_dealer', 'CV. ATLANTIS JAYA PRATAMA')
-            ->assertCanSeeTableRecords([$atlantis])
-            ->assertCanNotSeeTableRecords([$other]);
+            ->assertCanSeeTableRecords([$atlantis, $depo, $other])
+            ->assertSeeHtml('Filter Tujuan / Dealer')
+            ->assertDontSeeHtml('Urutkan A → Z')
+            ->call('applyDealerHeaderFilter', ['CV. ATLANTIS JAYA PRATAMA', 'DEPO SEMARANG'])
+            ->assertCanSeeTableRecords([$atlantis, $depo])
+            ->assertCanNotSeeTableRecords([$other])
+            ->sortTable('tujuan_dealer', 'desc')
+            ->assertCanSeeTableRecords([$depo, $atlantis], inOrder: true)
+            ->sortTable('tujuan_dealer', 'asc')
+            ->assertCanSeeTableRecords([$atlantis, $depo], inOrder: true)
+            ->call('applyDealerHeaderFilter', [])
+            ->assertCanSeeTableRecords([$atlantis, $depo, $other]);
     }
 
     public function test_depot_workbook_keeps_rows_with_same_sj_number_in_different_badan_usaha_separate(): void

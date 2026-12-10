@@ -64,12 +64,21 @@ class DataPengirimanTable
                     ->visible(fn (): bool => blank(auth()->user()?->cabangScope())),
 
                 SelectFilter::make('tujuan_dealer')
-                    ->label('Nama Dealer')
+                    ->label('Tujuan / Dealer')
                     ->placeholder('Semua dealer')
+                    ->multiple()
                     ->searchable()
                     ->options(fn (): array => static::dealerOptions())
                     ->getSearchResultsUsing(fn (?string $search): array => static::dealerOptions($search))
-                    ->getOptionLabelUsing(fn ($value): ?string => filled($value) ? (string) $value : null),
+                    ->getOptionLabelsUsing(fn (array $values): array => collect($values)
+                        ->filter(fn ($value): bool => filled($value))
+                        ->mapWithKeys(fn ($value): array => [(string) $value => (string) $value])
+                        ->all())
+                    ->indicateUsing(function (array $data): ?string {
+                        $values = array_values(array_filter((array) ($data['values'] ?? []), fn ($v): bool => filled($v)));
+
+                        return $values === [] ? null : 'Dealer: '.implode(', ', $values);
+                    }),
 
                 SelectFilter::make('kelengkapan')
                     ->label('Kelengkapan Data')
@@ -252,6 +261,7 @@ class DataPengirimanTable
             TextColumn::make('tujuan_dealer')
                 ->label('TUJUAN/DEALER')
                 ->searchable()
+                ->sortable()
                 ->limit(30)
                 ->tooltip(fn (CsaShipment $record): ?string => mb_strlen((string) $record->tujuan_dealer) > 30 ? $record->tujuan_dealer : null)
                 ->toggleable(),
