@@ -15,7 +15,6 @@
     $sortDirection = $livewire->getTableSortDirection();
     $isColumnActivelySorted = $sortColumn === $columnName;
     $isColumnSortable = $column->isSortable();
-    $activeCount = count($activeValues);
 @endphp
 
 <th
@@ -31,7 +30,6 @@
                 'fi-growable' => blank($columnWidth) && $column->canGrow(default: false),
                 'fi-grouped' => $column->getGroup(),
                 'fi-wrapped' => $column->canHeaderWrap(),
-                'fi-ta-header-cell-sorted' => $isColumnActivelySorted || $activeCount > 0,
                 (($columnAlignment instanceof Alignment) ? "fi-align-{$columnAlignment->value}" : (is_string($columnAlignment) ? $columnAlignment : '')),
                 (filled($columnHiddenFrom = $column->getHiddenFrom()) ? "{$columnHiddenFrom}:fi-hidden" : ''),
                 (filled($columnVisibleFrom = $column->getVisibleFrom()) ? "{$columnVisibleFrom}:fi-visible" : ''),
@@ -42,21 +40,58 @@
     }}
 >
     <div
+        wire:ignore
+        wire:key="dealer-header-filter"
+        data-initial-options="{{ json_encode($initialOptions, JSON_UNESCAPED_UNICODE) }}"
         x-data="{
             open: false,
             loading: false,
             search: '',
-            options: {{ Js::from($initialOptions) }},
-            initialOptions: {{ Js::from($initialOptions) }},
-            draft: {{ Js::from($activeValues) }},
+            options: [],
+            initialOptions: [],
+            draft: [],
             top: 0,
             left: 0,
+            rootEl: null,
+            triggerEl: null,
+            init() {
+                this.rootEl = this.$el;
+                this.triggerEl = this.$el.querySelector('[data-dealer-trigger]');
+                try {
+                    const parsed = JSON.parse(this.$el.dataset.initialOptions || '[]');
+                    this.initialOptions = Array.isArray(parsed) ? parsed : [];
+                    this.options = [...this.initialOptions];
+                } catch (e) {
+                    this.initialOptions = [];
+                    this.options = [];
+                }
+                const scroller = this.$el.closest('.fi-ta-content, .overflow-x-auto');
+                if (scroller) {
+                    scroller.addEventListener('scroll', () => {
+                        if (this.open) {
+                            this.reposition();
+                        }
+                    }, { passive: true });
+                }
+            },
             appliedValues() {
-                const raw = $wire.get('tableFilters.tujuan_dealer.values');
+                const raw = $wire.tableFilters?.tujuan_dealer?.values;
                 if (Array.isArray(raw)) {
                     return raw.filter((v) => typeof v === 'string' && v.trim() !== '');
                 }
                 return [];
+            },
+            appliedCount() {
+                return this.appliedValues().length;
+            },
+            isSortedAsc() {
+                return ($wire.tableSort || '') === 'tujuan_dealer:asc';
+            },
+            isSortedDesc() {
+                return ($wire.tableSort || '') === 'tujuan_dealer:desc';
+            },
+            isActive() {
+                return this.appliedCount() > 0 || this.isSortedAsc() || this.isSortedDesc();
             },
             visibleOptions() {
                 const list = [...this.options];
@@ -70,17 +105,25 @@
                 return list;
             },
             reposition() {
-                const rect = $refs.trigger.getBoundingClientRect();
+                const trigger = this.triggerEl || this.rootEl?.querySelector('[data-dealer-trigger]');
+                if (! trigger) {
+                    return false;
+                }
+                const rect = trigger.getBoundingClientRect();
+                if (rect.width === 0 && rect.height === 0) {
+                    return false;
+                }
                 const panelWidth = Math.min(280, window.innerWidth - 16);
                 const maxLeft = Math.max(8, window.innerWidth - panelWidth - 8);
                 this.left = Math.min(Math.max(8, rect.left), maxLeft);
-                const estimatedHeight = 360;
+                const estimatedHeight = 350;
                 const belowTop = rect.bottom + 6;
                 if (belowTop + estimatedHeight > window.innerHeight - 8 && rect.top > estimatedHeight) {
                     this.top = Math.max(8, rect.top - estimatedHeight - 6);
                 } else {
-                    this.top = belowTop;
+                    this.top = Math.max(8, belowTop);
                 }
+                return true;
             },
             toggle() {
                 if (this.open) {
@@ -90,11 +133,13 @@
                 this.draft = [...this.appliedValues()];
                 this.search = '';
                 this.options = [...this.initialOptions];
-                this.reposition();
+                if (! this.reposition()) {
+                    return;
+                }
                 this.open = true;
                 this.$nextTick(() => {
                     this.reposition();
-                    $refs.searchInput?.focus();
+                    this.$refs.searchInput?.focus();
                 });
             },
             async fetchOptions() {
@@ -141,35 +186,34 @@
             },
         }"
         x-on:keydown.escape.window="open = false"
+        x-on:scroll.window.passive="if (open) reposition()"
     >
         <button
             type="button"
-            x-ref="trigger"
+            data-dealer-trigger
             x-on:click.stop.prevent="toggle()"
             aria-label="Filter Tujuan / Dealer"
             :aria-expanded="open"
             class="fi-ta-header-cell-sort-btn"
         >
-            <span>{{ $columnLabel }}</span>
+            <span :class="isActive() ? 'text-gray-950 dark:text-white' : ''">{{ $columnLabel }}</span>
 
-            @if ($activeCount > 0)
-                <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary-600 px-1 text-[10px] font-semibold leading-none text-white">
-                    {{ $activeCount }}
-                </span>
-            @endif
+            <span
+                x-cloak
+                x-show="appliedCount() > 0"
+                x-text="appliedCount()"
+                class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary-600 px-1 text-[10px] font-semibold leading-none text-white"
+            ></span>
 
-            @if ($isColumnActivelySorted && $sortDirection === 'asc')
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="size-4 text-primary-600 dark:text-primary-400">
-                    <path fill-rule="evenodd" d="M9.47 6.47a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 1 1-1.06 1.06L10 8.06l-3.72 3.72a.75.75 0 0 1-1.06-1.06l4.25-4.25Z" clip-rule="evenodd" />
-                </svg>
-            @else
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" @class([
-                    'size-4 transition-transform duration-150',
-                    'text-primary-600 dark:text-primary-400' => $isColumnActivelySorted || $activeCount > 0,
-                ]) :class="open ? 'rotate-180' : ''">
-                    <path fill-rule="evenodd" d="M5.22 8.22a.75.75 0 0 1 1.06 0L10 11.94l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 9.28a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd" />
-                </svg>
-            @endif
+            <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 20 20"
+                fill="currentColor"
+                class="size-4 transition-transform duration-150"
+                :class="[isActive() ? 'text-primary-600 dark:text-primary-400' : '', open ? 'rotate-180' : '']"
+            >
+                <path fill-rule="evenodd" d="M5.22 8.22a.75.75 0 0 1 1.06 0L10 11.94l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 9.28a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd" />
+            </svg>
         </button>
 
         <template x-teleport="body">
