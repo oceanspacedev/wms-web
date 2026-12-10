@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\CsaShipments\Pages;
 
 use App\Filament\Resources\CsaShipments\CsaShipmentResource;
+use App\Filament\Resources\CsaShipments\Tables\DataPengirimanTable;
 use App\Jobs\ImportShipmentSpreadsheetJob;
 use App\Models\AppSetting;
 use App\Models\CsaShipment;
@@ -28,11 +29,40 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Livewire\Attributes\Renderless;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ListCsaShipments extends ManageRecords
 {
     protected static string $resource = CsaShipmentResource::class;
+
+    /**
+     * Cari daftar nama dealer untuk dropdown filter ala Excel di header kolom TUJUAN/DEALER.
+     *
+     * @return list<string>
+     */
+    #[Renderless]
+    public function searchDealerFilterOptions(string $search = ''): array
+    {
+        return array_values(DataPengirimanTable::dealerOptions($search));
+    }
+
+    /**
+     * Terapkan pilihan filter dealer dari dropdown header kolom TUJUAN/DEALER dan sinkronkan dengan Filter tabel.
+     *
+     * @param  list<string>  $values
+     */
+    public function applyDealerHeaderFilter(array $values): void
+    {
+        $clean = array_values(array_unique(array_filter(
+            array_map(static fn ($value): string => trim((string) $value), $values),
+            static fn (string $value): bool => $value !== '',
+        )));
+
+        $this->tableFilters ??= [];
+        $this->tableFilters['tujuan_dealer'] = ['values' => $clean];
+        $this->updatedTableFilters();
+    }
 
     private const MONTH_NAMES = [
         1 => 'Januari',
