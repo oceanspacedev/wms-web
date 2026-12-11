@@ -526,6 +526,12 @@ class DataPengirimanTest extends TestCase
         $this->assertSame('PT. SATU MEDIA INDONESIA', ListCsaShipments::canonicalBadanUsaha('PT. SATU MEDIA INODNESIA'));
         $this->assertSame('CV. MAJU TEKNOLOGI', ListCsaShipments::canonicalBadanUsaha('CV. MAJU TECNOLOGI'));
         $this->assertSame('', ListCsaShipments::canonicalBadanUsaha('BADAN USAHA'));
+
+        // Semua master Badan Usaha aktif muncul di pilihan filter & export meski belum ada di csa_shipments
+        $options = ListCsaShipments::badanUsahaOptions();
+        $this->assertArrayHasKey('PT. DATA SELULAR TEKNOLOGI', $options);
+        $this->assertArrayHasKey('PT. SATU BISNIS INDONESIA', $options);
+        $this->assertArrayHasKey('CV. COMPLETE SELULAR', $options);
     }
 
     public function test_spreadsheet_import_copies_each_tab_into_its_branch(): void
