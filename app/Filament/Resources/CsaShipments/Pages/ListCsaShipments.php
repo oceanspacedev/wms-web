@@ -462,16 +462,25 @@ class ListCsaShipments extends ManageRecords
     }
 
     /**
-     * Daftar Badan Usaha yang sudah distandarkan dari variasi penulisan di spreadsheet lama.
+     * Daftar Badan Usaha untuk filter & export: seluruh master Badan Usaha aktif ditambah varian di Data Pengiriman.
      *
      * @return array<string, string>
      */
     public static function badanUsahaOptions(): array
     {
         $cabang = auth()->user()?->cabangScope();
-        $cacheKey = 'badan_usaha_options:'.md5((string) $cabang);
+        $cacheKey = 'badan_usaha_options:v2:'.md5((string) $cabang);
 
         return CsaShipment::cached($cacheKey, function (): array {
+            $options = [];
+
+            foreach (app(BadanUsahaResolver::class)->all()->where('is_active', true) as $badanUsaha) {
+                $nama = trim((string) $badanUsaha->nama);
+                if ($nama !== '') {
+                    $options[$nama] = $nama;
+                }
+            }
+
             $raw = CsaShipment::query()
                 ->visibleTo(auth()->user())
                 ->whereNotNull('badan_usaha')
@@ -479,7 +488,6 @@ class ListCsaShipments extends ManageRecords
                 ->distinct()
                 ->pluck('badan_usaha');
 
-            $options = [];
             foreach ($raw as $value) {
                 $canonical = self::canonicalBadanUsaha((string) $value);
                 if ($canonical !== '') {
@@ -503,6 +511,8 @@ class ListCsaShipments extends ManageRecords
             return $query;
         }
 
+        $resolver = app(BadanUsahaResolver::class);
+        $master = $resolver->resolve($selected);
         $target = self::canonicalBadanUsaha($selected);
 
         /** @var array<string, list<string>> $variantMap */
@@ -525,6 +535,13 @@ class ListCsaShipments extends ManageRecords
         });
 
         $matches = $variantMap[$target] ?? [$selected];
+
+        if ($master !== null) {
+            return $query->where(function (Builder $q) use ($matches, $master): void {
+                $q->whereIn('badan_usaha', $matches)
+                    ->orWhere('badan_usaha_id', $master->id);
+            });
+        }
 
         return $query->whereIn('badan_usaha', $matches);
     }
