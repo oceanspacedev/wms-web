@@ -210,7 +210,7 @@ class BadanUsahaTest extends TestCase
 
         $this->getJson('/api/badan-usaha')
             ->assertOk()
-            ->assertJsonCount(8, 'data')
+            ->assertJsonCount(9, 'data')
             ->assertJsonMissing(['kode' => 'DST']);
 
         Storage::fake();

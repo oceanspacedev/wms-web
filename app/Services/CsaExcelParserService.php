@@ -21,6 +21,7 @@ class CsaExcelParserService
     public function __construct(
         private XlsxReader $reader,
         private TransferOrderReportParser $transferOrders,
+        private BadanUsahaResolver $badanUsahaResolver,
     ) {}
 
     /**
@@ -137,6 +138,7 @@ class CsaExcelParserService
         $this->warehouseNames = null;
         $headerMap = [];
         $badanUsaha = 'PT. MEDIA SELULAR INDONESIA';
+        $badanUsahaDetected = false;
         $period = [null, null];
         $rawRowCount = 0;
         $groupedShipments = [];
@@ -153,13 +155,26 @@ class CsaExcelParserService
                 }
 
                 $title = trim($cells['A'] ?? '');
-                if ($rowNumber < 8 && preg_match('/\b(PT|CV)\b/i', $title) === 1) {
-                    $badanUsaha = $title;
+                if (! $badanUsahaDetected && $rowNumber < 8 && $title !== '') {
+                    $resolved = $this->badanUsahaResolver->resolve($title);
+
+                    if ($resolved !== null) {
+                        $badanUsaha = $resolved->nama;
+                        $badanUsahaDetected = true;
+                    } elseif (preg_match('/\b(PT|CV)\b/i', $title) === 1) {
+                        $badanUsaha = $title;
+                        $badanUsahaDetected = true;
+                    }
                 }
 
-                // "Tanggal : 01/10/2026 sd 27/10/2026"
-                if (preg_match('/^Tanggal\s*:\s*(\d{2}\/\d{2}\/\d{4})\s*(?:sd|s\/d|-)\s*(\d{2}\/\d{2}\/\d{4})/i', $title, $match) === 1) {
-                    $period = [$this->dmyToDate($match[1]), $this->dmyToDate($match[2])];
+                // "Tanggal : 01/10/2026 sd 27/10/2026" atau "Tanggal : 1-Dec-26   sd 13-Dec-26"
+                if (preg_match('/^Tanggal\s*:\s*([^\s]+)\s+(?:sd|s\/d|-)\s+([^\s]+)/i', $title, $match) === 1) {
+                    $start = $this->parsePeriodDate($match[1]);
+                    $end = $this->parsePeriodDate($match[2]);
+
+                    if ($start !== null && $end !== null) {
+                        $period = [$start, $end];
+                    }
                 }
 
                 continue;
@@ -177,11 +192,17 @@ class CsaExcelParserService
         return $this->finalize($groupedShipments, $rawRowCount) + ['items' => array_values($items), 'period' => $period];
     }
 
-    protected function dmyToDate(string $value): ?string
+    protected function parsePeriodDate(string $value): ?string
     {
-        $date = DateTimeImmutable::createFromFormat('!d/m/Y', $value);
+        foreach (['!d/m/Y', '!j-M-y', '!j-M-Y'] as $format) {
+            $date = DateTimeImmutable::createFromFormat($format, $value);
 
-        return $date !== false ? $date->format('Y-m-d') : null;
+            if ($date !== false) {
+                return $date->format('Y-m-d');
+            }
+        }
+
+        return null;
     }
 
     /**
