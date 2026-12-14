@@ -588,6 +588,52 @@ class TransferOrderImportTest extends TestCase
         $this->assertSame($msiId, $genuineMsiRefund->badan_usaha_id);
     }
 
+    public function test_migration_automatically_reprocesses_zero_shipment_complete_selular_transfer_imports(): void
+    {
+        $cvcsPath = $this->report([
+            ...$this->transfer('2611000997-01', 'GNRCR', 'TTVP', 'COMBINED', [['HP VIVO Y11D', 3, 8397000]]),
+            ...$this->transfer('2612000122-01', 'GCACC', 'GS', 'COMBINED', [['POWER BANK ORAIMO', 4, 716000]]),
+            // Antar toko dilewati
+            ...$this->transfer('2611000992-01', 'TTVP', 'TPBR2', 'COMBINED', [['HP IPHONE 16', 1, 24499000]]),
+        ], 'COMPLETE SELULAR');
+
+        $msiZeroPath = $this->report([
+            ...$this->transfer('2610000220-01', 'GMSMG', 'GMPWT', 'ISSUE', [['ITEL A90', 5, 5000000]]),
+        ], 'PT Media Selular Indonesia');
+
+        $cvcsImport = CsaImport::create([
+            'file_name' => 'REALISASI_TO_CVCS.xlsx',
+            'file_path' => $cvcsPath,
+            'report_type' => CsaImport::REPORT_TRANSFER,
+            'status' => 'completed',
+            'total_raw_rows' => 3,
+            'total_shipments' => 0,
+            'total_new' => 0,
+        ]);
+
+        $msiZeroImport = CsaImport::create([
+            'file_name' => 'REALISASI_TO_MSI_KOSONG.xlsx',
+            'file_path' => $msiZeroPath,
+            'report_type' => CsaImport::REPORT_TRANSFER,
+            'status' => 'completed',
+            'total_raw_rows' => 1,
+            'total_shipments' => 0,
+            'total_new' => 0,
+        ]);
+
+        $migration = require database_path('migrations/2026_12_14_115242_reprocess_zero_shipment_complete_selular_transfer_imports.php');
+        $migration->up();
+
+        $cvcsImport->refresh();
+        $this->assertSame('completed', $cvcsImport->status);
+        $this->assertSame(2, $cvcsImport->total_shipments);
+        $this->assertSame(2, $cvcsImport->total_new);
+        $this->assertSame(2, CsaShipment::where('badan_usaha', 'CV. COMPLETE SELULAR')->where('source', CsaShipment::SOURCE_TO)->count());
+
+        $msiZeroImport->refresh();
+        $this->assertSame(0, $msiZeroImport->total_shipments);
+    }
+
     /**
      * File .xlsx berformat laporan [XRSTOK23] dengan header di baris 12.
      *
