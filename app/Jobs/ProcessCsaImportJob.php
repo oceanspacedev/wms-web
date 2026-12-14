@@ -334,6 +334,14 @@ class ProcessCsaImportJob implements ShouldQueue
                 continue;
             }
 
+            // Khusus Realisasi TO CS ONLINE: nominal yang diisi manual tidak ditimpa balik jadi 0 saat upload ulang tanpa kolom Jumlah
+            if ($field === 'total_nominal_sj'
+                && $shipment->canEditReportNominal()
+                && (float) $value === 0.0
+                && (float) $shipment->total_nominal_sj > 0.0) {
+                continue;
+            }
+
             $shipment->{$field} = $value;
             $reportFields[] = $field;
         }

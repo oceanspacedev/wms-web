@@ -185,12 +185,14 @@ class TransferOrderImportTest extends TestCase
             ->assertActionHidden(TestAction::make('delete')->table($shipment))
             ->callAction(TestAction::make('edit')->table($shipment), data: [
                 'tujuan_dealer' => 'DIUBAH',
+                'total_nominal_sj' => 99999999,
                 'no_resi_awb' => 'RESI-123',
             ])
             ->assertHasNoFormErrors();
 
         $shipment->refresh();
         $this->assertSame('DEPO PADANG', $shipment->tujuan_dealer);
+        $this->assertEquals(45990000, (float) $shipment->total_nominal_sj);
         $this->assertSame('RESI-123', $shipment->no_resi_awb);
     }
 
@@ -290,6 +292,41 @@ class TransferOrderImportTest extends TestCase
         $this->assertSame(2, CsaShipment::where('no_sj', '2612000001-01')->count());
         $this->assertNotNull(CsaShipment::where('no_sj', '2612000001-01')->where('badan_usaha', 'PT. MEDIA SELULAR INDONESIA')->first());
         $this->assertNotNull(CsaShipment::where('no_sj', '2612000001-01')->where('badan_usaha', 'CS ONLINE')->first());
+    }
+
+    public function test_cs_online_transfer_order_allows_editing_nominal_and_preserves_it_on_reupload(): void
+    {
+        $file = $this->csOnlineReport([
+            ['A' => 1, 'B' => '2612000010-01', 'C' => self::SENT, 'H' => 'ON-GSCCR', 'J' => 'ON-GSJMS', 'K' => 'COMBINED', 'L' => self::RECEIVED, 'O' => 'HEAD OFFICE', 'Q' => 'HP VIVO Y04S', 'S' => 2],
+        ]);
+
+        $this->runImport($file);
+        $shipment = CsaShipment::where('no_sj', '2612000010-01')->sole();
+        $this->assertEquals(0, (float) $shipment->total_nominal_sj);
+
+        $this->actingAs($this->centralAdmin());
+
+        Livewire::test(ListCsaShipments::class)
+            ->callAction(TestAction::make('edit')->table($shipment), data: [
+                'tujuan_dealer' => 'TIDAK BOLEH BERUBAH',
+                'total_nominal_sj' => 12500000,
+                'no_resi_awb' => 'RESI-CSO-01',
+            ])
+            ->assertHasNoFormErrors();
+
+        $shipment->refresh();
+        $this->assertSame('ON-GSJMS', $shipment->tujuan_dealer);
+        $this->assertEquals(12500000, (float) $shipment->total_nominal_sj);
+        $this->assertSame('RESI-CSO-01', $shipment->no_resi_awb);
+
+        // Upload ulang laporan tanpa kolom Jumlah tidak menimpa nominal manual jadi 0
+        $reupload = $this->runImport($file);
+        $this->assertSame('completed', $reupload->status);
+        $this->assertSame(1, $reupload->total_updated);
+
+        $shipment->refresh();
+        $this->assertEquals(12500000, (float) $shipment->total_nominal_sj);
+        $this->assertSame('RESI-CSO-01', $shipment->no_resi_awb);
     }
 
     private function runImport(string $file): CsaImport
