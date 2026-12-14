@@ -5,12 +5,15 @@ namespace App\Services;
 use App\Models\CsaShipment;
 use App\Models\WarehouseMapping;
 use Exception;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Laporan ERP "[XRSTOK23] Laporan Realisasi Transfer Antar Gudang".
  *
  * - Untuk laporan PT. MEDIA SELULAR INDONESIA: yang masuk Data Pengiriman hanya TO dari gudang pusat (GMJKT) ke
  *   depo GM: satu baris per nomor berakhiran -01 di cabang JAKARTA PIK dengan tujuan "DEPO <KOTA>".
+ * - Untuk laporan CV. COMPLETE SELULAR (pola sama dengan PT MSI): hanya TO berakhiran -01 dari gudang pusat retail
+ *   (GNRCR, GCACC, GNRPW) ke toko/cabang tujuan; transfer antar toko dan retur tidak masuk, nominal dari kolom Jumlah.
  * - Untuk laporan COMPLETE ONLINE (CS ONLINE): semua TO antar gudang berakhiran -01 masuk ke badan usaha dan
  *   depo "CS ONLINE"; kolom Jumlah boleh kosong (nominal 0) dan brand diambil dari nama item.
  *
@@ -25,16 +28,48 @@ class TransferOrderReportParser
 
     public const BADAN_USAHA = 'PT. MEDIA SELULAR INDONESIA';
 
+    public const COMPLETE_SELULAR_BADAN_USAHA = 'CV. COMPLETE SELULAR';
+
     public const CS_ONLINE_TARGET_SHEET = 'CS ONLINE';
 
     public const CS_ONLINE_BADAN_USAHA = 'CS ONLINE';
+
+    /**
+     * Gudang pusat retail CV. COMPLETE SELULAR [kode => [nama default, depo default]].
+     * Jika sudah terdaftar di WarehouseMapping, nilai dari master mapping yang diprioritaskan.
+     *
+     * @var array<string, array{0: string, 1: string}>
+     */
+    private const COMPLETE_SELULAR_CENTRAL_WAREHOUSES = [
+        'GNRCR' => ['GUDANG NASIONAL RETAIL CIREBON', 'CIREBON'],
+        'GCACC' => ['GUDANG CIREBON ACCESORIES', 'CIREBON'],
+        'GNRPW' => ['GUDANG NASIONAL RETAIL PURWOKERTO', 'PURWOKERTO'],
+    ];
+
+    /**
+     * Gudang retur/internal yang dikecualikan sebagai tujuan TO untuk CV. COMPLETE SELULAR.
+     *
+     * @var list<string>
+     */
+    private const COMPLETE_SELULAR_EXCLUDED_DESTINATIONS = [
+        'RETUR',
+        'RF',
+        'RETSYS',
+        'GBARET',
+        'GRSUP',
+        'RA',
+        'GLDU',
+    ];
 
     /**
      * @var list<string>
      */
     private const FREEGIFT_BRAND_TOKENS = ['FREEGIFT', 'GIFT', 'BONUS'];
 
-    public function __construct(private XlsxReader $reader) {}
+    public function __construct(
+        private XlsxReader $reader,
+        private BadanUsahaResolver $badanUsahaResolver,
+    ) {}
 
     /**
      * @param  array<string, string>  $cells
@@ -68,8 +103,9 @@ class TransferOrderReportParser
 
         $originName = $depots->get(self::ORIGIN_WAREHOUSE)?->csa_name ?? self::ORIGIN_WAREHOUSE;
         $addresses = $this->depotAddresses();
-        $csOnlineAddresses = null;
-        $isCsOnlineReport = false;
+        $targetSheetAddresses = [];
+        $knownWarehouseNames = null;
+        $reportBadanUsaha = null;
         $map = [];
         $rawRowCount = 0;
         $grouped = [];
@@ -78,8 +114,8 @@ class TransferOrderReportParser
             if ($map === []) {
                 if ($this->isHeader($cells)) {
                     $map = $this->headerMap($cells);
-                } elseif ($this->isCsOnlinePreamble($cells)) {
-                    $isCsOnlineReport = true;
+                } elseif ($reportBadanUsaha === null) {
+                    $reportBadanUsaha = $this->detectPreambleBadanUsaha($cells);
                 }
 
                 continue;
@@ -95,7 +131,10 @@ class TransferOrderReportParser
 
             $dari = $this->warehouseCode($this->cell($cells, $map, 'dari'));
             $ke = $this->warehouseCode($this->cell($cells, $map, 'ke'));
-            $isCsOnlineRow = $isCsOnlineReport || str_starts_with($dari, 'ON-');
+            $isCsOnlineRow = $reportBadanUsaha === self::CS_ONLINE_BADAN_USAHA || str_starts_with($dari, 'ON-');
+            $isCompleteSelularRow = ! $isCsOnlineRow
+                && ($reportBadanUsaha === self::COMPLETE_SELULAR_BADAN_USAHA
+                    || isset(self::COMPLETE_SELULAR_CENTRAL_WAREHOUSES[$dari]));
 
             if ($isCsOnlineRow) {
                 if (! str_ends_with($noTo, '-01') || $dari === '' || $ke === '' || $dari === $ke) {
@@ -103,7 +142,7 @@ class TransferOrderReportParser
                 }
 
                 if (! isset($grouped[$noTo])) {
-                    $csOnlineAddresses ??= $this->targetSheetAddresses(self::CS_ONLINE_TARGET_SHEET);
+                    $targetSheetAddresses[self::CS_ONLINE_TARGET_SHEET] ??= $this->targetSheetAddresses(self::CS_ONLINE_TARGET_SHEET);
                     $originWarehouse = $warehouses->get($dari);
                     $destWarehouse = $warehouses->get($ke);
                     $tujuan = $destWarehouse?->csa_name ?: $ke;
@@ -121,7 +160,57 @@ class TransferOrderReportParser
                         'nama_gudang' => $originWarehouse?->csa_name ?: $dari,
                         'target_sheet' => self::CS_ONLINE_TARGET_SHEET,
                         'tujuan_dealer' => $tujuan,
-                        'alamat_kirim' => $csOnlineAddresses[mb_strtoupper(trim($tujuan))] ?? null,
+                        'alamat_kirim' => $targetSheetAddresses[self::CS_ONLINE_TARGET_SHEET][mb_strtoupper(trim($tujuan))] ?? null,
+                        'nama_kota' => $destWarehouse?->target_sheet ?: null,
+                        'brand' => null,
+                        'reff_note' => $this->cell($cells, $map, 'ref_note') ?: null,
+                        'total_nominal_sj' => 0.0,
+                        'qty_unit' => 0,
+                        'qty_koli' => 0,
+                        'berat' => 0.0,
+                        'ketentuan_biaya_kirim' => null,
+                        'nama_ekspedisi' => null,
+                        'no_resi_awb' => null,
+                        'biaya_kirim' => null,
+                        'status_pembayaran' => null,
+                        'status_pengiriman' => null,
+                        'ket_isi_unit' => null,
+                        'brand_values' => [],
+                    ];
+                }
+            } elseif ($isCompleteSelularRow) {
+                if (! str_ends_with($noTo, '-01')
+                    || ! isset(self::COMPLETE_SELULAR_CENTRAL_WAREHOUSES[$dari])
+                    || $ke === ''
+                    || $ke === $dari
+                    || isset(self::COMPLETE_SELULAR_CENTRAL_WAREHOUSES[$ke])
+                    || in_array($ke, self::COMPLETE_SELULAR_EXCLUDED_DESTINATIONS, true)) {
+                    continue;
+                }
+
+                if (! isset($grouped[$noTo])) {
+                    [$defaultOriginName, $defaultTargetSheet] = self::COMPLETE_SELULAR_CENTRAL_WAREHOUSES[$dari];
+                    $originWarehouse = $warehouses->get($dari);
+                    $destWarehouse = $warehouses->get($ke);
+                    $targetSheet = (string) ($originWarehouse?->target_sheet ?: $defaultTargetSheet);
+                    $targetSheetAddresses[$targetSheet] ??= $this->targetSheetAddresses($targetSheet);
+                    $knownWarehouseNames ??= $this->knownWarehouseNames();
+                    $tujuan = (string) ($destWarehouse?->csa_name ?: ($knownWarehouseNames[$ke] ?? $ke));
+                    $tanggalKirim = $this->excelDate($this->cell($cells, $map, 'tgl_kirim'));
+
+                    $grouped[$noTo] = [
+                        'no_sj' => $noTo,
+                        'no_trans' => explode('-', $noTo)[0],
+                        'no_so' => null,
+                        'tanggal_order' => $tanggalKirim,
+                        'tanggal_kirim' => $tanggalKirim,
+                        'tanggal_diterima' => $this->excelDate($this->cell($cells, $map, 'tgl_terima')),
+                        'badan_usaha' => self::COMPLETE_SELULAR_BADAN_USAHA,
+                        'kode_gudang' => $dari,
+                        'nama_gudang' => (string) ($originWarehouse?->csa_name ?: $defaultOriginName),
+                        'target_sheet' => $targetSheet,
+                        'tujuan_dealer' => $tujuan,
+                        'alamat_kirim' => $targetSheetAddresses[$targetSheet][mb_strtoupper(trim($tujuan))] ?? null,
                         'nama_kota' => $destWarehouse?->target_sheet ?: null,
                         'brand' => null,
                         'reff_note' => $this->cell($cells, $map, 'ref_note') ?: null,
@@ -312,13 +401,51 @@ class TransferOrderReportParser
     }
 
     /**
+     * Deteksi badan usaha dari baris kop atas laporan TO (sebelum header tabel).
+     *
      * @param  array<string, string>  $cells
      */
-    protected function isCsOnlinePreamble(array $cells): bool
+    protected function detectPreambleBadanUsaha(array $cells): ?string
     {
         $text = strtolower(implode(' ', array_diff_key($cells, ['_row' => true])));
 
-        return str_contains($text, 'complete online') || str_contains($text, 'cs online');
+        if (str_contains($text, 'complete online') || str_contains($text, 'cs online')) {
+            return self::CS_ONLINE_BADAN_USAHA;
+        }
+
+        $title = trim((string) ($cells['A'] ?? ''));
+
+        if ($title === '') {
+            return null;
+        }
+
+        $resolved = $this->badanUsahaResolver->resolve($title);
+
+        if ($resolved === null) {
+            return null;
+        }
+
+        return match ($resolved->nama) {
+            self::CS_ONLINE_BADAN_USAHA => self::CS_ONLINE_BADAN_USAHA,
+            self::COMPLETE_SELULAR_BADAN_USAHA => self::COMPLETE_SELULAR_BADAN_USAHA,
+            default => null,
+        };
+    }
+
+    /**
+     * Nama toko/gudang dari upload laporan penjualan sebelumnya untuk melengkapi tujuan TO yang belum ada di master mapping.
+     *
+     * @return array<string, string>
+     */
+    protected function knownWarehouseNames(): array
+    {
+        return DB::table('csa_import_items')
+            ->whereNotNull('kode_gudang')
+            ->whereNotNull('nama_gudang')
+            ->where('nama_gudang', '!=', '')
+            ->pluck('nama_gudang', 'kode_gudang')
+            ->mapWithKeys(fn (mixed $name, mixed $code): array => [strtoupper(trim((string) $code)) => trim((string) $name)])
+            ->all();
     }
 
     /**
