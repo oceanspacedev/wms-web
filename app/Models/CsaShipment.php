@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Services\BadanUsahaResolver;
 use App\Services\TrackingOrderShipmentSyncService;
+use App\Services\TransferOrderReportParser;
 use Carbon\CarbonInterface;
 use Closure;
 use Illuminate\Database\Eloquent\Attributes\Scope;
@@ -440,6 +441,20 @@ class CsaShipment extends Model
     public function isFromReport(): bool
     {
         return in_array($this->source, [self::SOURCE_CSA, self::SOURCE_TO], true);
+    }
+
+    /**
+     * Khusus Realisasi TO CS ONLINE (yang laporan ERP-nya tidak memuat kolom Jumlah),
+     * Total Nominal SJ tetap boleh diisi/diubah manual oleh admin.
+     */
+    public function canEditReportNominal(): bool
+    {
+        if ($this->source !== self::SOURCE_TO) {
+            return false;
+        }
+
+        return mb_strtoupper(trim((string) $this->target_sheet)) === TransferOrderReportParser::CS_ONLINE_TARGET_SHEET
+            || mb_strtoupper(trim((string) $this->badan_usaha)) === TransferOrderReportParser::CS_ONLINE_BADAN_USAHA;
     }
 
     /**

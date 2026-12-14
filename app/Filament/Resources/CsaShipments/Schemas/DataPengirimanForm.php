@@ -37,62 +37,79 @@ class DataPengirimanForm
                     }),
 
                 Section::make('Data Surat Jalan')
-                    ->description(fn (?CsaShipment $record): string => static::isFromReport($record)
-                        ? 'Dari laporan '.($record->source === CsaShipment::SOURCE_TO ? 'realisasi TO' : 'CSA').'. Diperbarui otomatis setiap upload, tidak bisa diubah di sini.'
-                        : 'Untuk pengiriman di luar laporan CSA (retur, transfer internal, dll.).')
+                    ->description(fn (?CsaShipment $record): string => match (true) {
+                        $record?->canEditReportNominal() => 'Dari laporan realisasi TO CS ONLINE. Kolom lain mengikuti laporan; Total Nominal SJ dapat diisi manual.',
+                        static::isFromReport($record) => 'Dari laporan '.($record->source === CsaShipment::SOURCE_TO ? 'realisasi TO' : 'CSA').'. Diperbarui otomatis setiap upload, tidak bisa diubah di sini.',
+                        default => 'Untuk pengiriman di luar laporan CSA (retur, transfer internal, dll.).',
+                    })
                     ->columns(3)
-                    ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record))
                     ->schema([
                         DatePicker::make('tanggal_order')
-                            ->label('Tanggal Order'),
+                            ->label('Tanggal Order')
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record)),
                         DatePicker::make('tanggal_kirim')
                             ->label('Tanggal Kirim')
-                            ->required(),
+                            ->required()
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record)),
                         TextInput::make('badan_usaha')
                             ->label('Badan Usaha')
                             ->datalist(fn (Get $get): array => array_values(ShipmentOptions::badanUsaha(static::cabang($get))))
-                            ->maxLength(255),
+                            ->maxLength(255)
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record)),
                         Select::make('target_sheet')
                             ->label('Depo [Warehouse]')
                             ->options(fn (): array => ShipmentOptions::cabang())
                             ->default(fn (): ?string => auth()->user()?->cabangScope())
-                            ->disabled(fn (): bool => filled(auth()->user()?->cabangScope()))
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record) || filled(auth()->user()?->cabangScope()))
                             ->searchable()
                             ->live()
                             ->required(),
                         TextInput::make('tujuan_dealer')
                             ->label('Tujuan / Dealer')
                             ->required()
-                            ->maxLength(255),
+                            ->maxLength(255)
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record)),
                         TextInput::make('nama_kota')
                             ->label('Nama Kota')
                             ->datalist(fn (Get $get): array => array_values(ShipmentOptions::namaKota(static::cabang($get))))
-                            ->maxLength(255),
+                            ->maxLength(255)
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record)),
                         TextInput::make('brand')
                             ->label('Brand')
                             ->datalist(fn (Get $get): array => array_values(ShipmentOptions::brand(static::cabang($get))))
-                            ->maxLength(100),
+                            ->maxLength(100)
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record)),
                         TextInput::make('no_sj')
                             ->label('Nomor SJ')
                             ->required()
-                            ->maxLength(100),
+                            ->maxLength(100)
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record)),
                         TextInput::make('total_nominal_sj')
                             ->label('Total Nominal SJ')
                             ->numeric()
-                            ->prefix('Rp'),
+                            ->minValue(0)
+                            ->prefix('Rp')
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record) && ! $record->canEditReportNominal())
+                            ->helperText(fn (?CsaShipment $record): ?string => $record?->canEditReportNominal()
+                                ? 'Khusus Realisasi TO CS ONLINE dapat diisi manual.'
+                                : null),
                         TextInput::make('reff_note')
                             ->label('Reffnote')
-                            ->maxLength(255),
+                            ->maxLength(255)
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record)),
                         TextInput::make('qty_unit')
                             ->label('Qty Unit')
-                            ->numeric(),
+                            ->numeric()
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record)),
                         Textarea::make('ket_isi_unit')
                             ->label('Ket. Isi Unit')
-                            ->rows(1),
+                            ->rows(1)
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record)),
                         Textarea::make('alamat_kirim')
                             ->label('Alamat Kirim')
                             ->rows(2)
-                            ->columnSpanFull(),
+                            ->columnSpanFull()
+                            ->disabled(fn (?CsaShipment $record): bool => static::isFromReport($record)),
                     ]),
 
                 Section::make('Data Pengiriman')
@@ -152,9 +169,13 @@ class DataPengirimanForm
         unset($data['_initial_snapshot']);
 
         if (static::isFromReport($record)) {
-            $data = collect($data)
-                ->except([...CsaShipment::CSA_FIELDS, 'no_sj', 'badan_usaha', 'csa_import_id', 'source'])
-                ->all();
+            $protected = [...CsaShipment::CSA_FIELDS, 'no_sj', 'badan_usaha', 'csa_import_id', 'source'];
+
+            if ($record->canEditReportNominal()) {
+                $protected = array_values(array_diff($protected, ['total_nominal_sj']));
+            }
+
+            $data = collect($data)->except($protected)->all();
         }
 
         if (is_string($rawSnapshot)) {
