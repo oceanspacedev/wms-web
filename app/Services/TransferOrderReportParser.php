@@ -9,8 +9,11 @@ use Exception;
 /**
  * Laporan ERP "[XRSTOK23] Laporan Realisasi Transfer Antar Gudang".
  *
- * Seperti di spreadsheet lama, yang masuk Data Pengiriman hanya TO dari gudang pusat (GMJKT) ke depo GM:
- * satu baris per nomor berakhiran -01 di cabang JAKARTA PIK dengan tujuan "DEPO <KOTA>".
+ * - Untuk laporan PT. MEDIA SELULAR INDONESIA: yang masuk Data Pengiriman hanya TO dari gudang pusat (GMJKT) ke
+ *   depo GM: satu baris per nomor berakhiran -01 di cabang JAKARTA PIK dengan tujuan "DEPO <KOTA>".
+ * - Untuk laporan COMPLETE ONLINE (CS ONLINE): semua TO antar gudang berakhiran -01 masuk ke badan usaha dan
+ *   depo "CS ONLINE"; kolom Jumlah boleh kosong (nominal 0) dan brand diambil dari nama item.
+ *
  * Sesuai aturan tim gudang, seleksi memakai akhiran nomor, bukan jenis ISSUE/RECEIVE/COMBINED.
  * Baris tanpa nomor transaksi hanya rincian IMEI.
  */
@@ -21,6 +24,15 @@ class TransferOrderReportParser
     public const TARGET_SHEET = 'JAKARTA PIK';
 
     public const BADAN_USAHA = 'PT. MEDIA SELULAR INDONESIA';
+
+    public const CS_ONLINE_TARGET_SHEET = 'CS ONLINE';
+
+    public const CS_ONLINE_BADAN_USAHA = 'CS ONLINE';
+
+    /**
+     * @var list<string>
+     */
+    private const FREEGIFT_BRAND_TOKENS = ['FREEGIFT', 'GIFT', 'BONUS'];
 
     public function __construct(private XlsxReader $reader) {}
 
@@ -45,14 +57,19 @@ class TransferOrderReportParser
      */
     public function parse(string $filePath, string $sheetPath, array $sharedStrings): array
     {
-        $depots = WarehouseMapping::query()
+        $warehouses = WarehouseMapping::query()
             ->where('is_active', true)
-            ->where('csa_code', 'like', 'GM%')
             ->get(['csa_code', 'csa_name', 'target_sheet'])
             ->keyBy('csa_code');
 
+        $depots = $warehouses->filter(
+            fn (WarehouseMapping $warehouse): bool => str_starts_with($warehouse->csa_code, 'GM'),
+        );
+
         $originName = $depots->get(self::ORIGIN_WAREHOUSE)?->csa_name ?? self::ORIGIN_WAREHOUSE;
         $addresses = $this->depotAddresses();
+        $csOnlineAddresses = null;
+        $isCsOnlineReport = false;
         $map = [];
         $rawRowCount = 0;
         $grouped = [];
@@ -61,6 +78,8 @@ class TransferOrderReportParser
             if ($map === []) {
                 if ($this->isHeader($cells)) {
                     $map = $this->headerMap($cells);
+                } elseif ($this->isCsOnlinePreamble($cells)) {
+                    $isCsOnlineReport = true;
                 }
 
                 continue;
@@ -76,60 +95,112 @@ class TransferOrderReportParser
 
             $dari = $this->warehouseCode($this->cell($cells, $map, 'dari'));
             $ke = $this->warehouseCode($this->cell($cells, $map, 'ke'));
+            $isCsOnlineRow = $isCsOnlineReport || str_starts_with($dari, 'ON-');
 
-            if (! str_ends_with($noTo, '-01')
-                || $dari !== self::ORIGIN_WAREHOUSE
-                || $ke === self::ORIGIN_WAREHOUSE
-                || ! $depots->has($ke)) {
-                continue;
+            if ($isCsOnlineRow) {
+                if (! str_ends_with($noTo, '-01') || $dari === '' || $ke === '' || $dari === $ke) {
+                    continue;
+                }
+
+                if (! isset($grouped[$noTo])) {
+                    $csOnlineAddresses ??= $this->targetSheetAddresses(self::CS_ONLINE_TARGET_SHEET);
+                    $originWarehouse = $warehouses->get($dari);
+                    $destWarehouse = $warehouses->get($ke);
+                    $tujuan = $destWarehouse?->csa_name ?: $ke;
+                    $tanggalKirim = $this->excelDate($this->cell($cells, $map, 'tgl_kirim'));
+
+                    $grouped[$noTo] = [
+                        'no_sj' => $noTo,
+                        'no_trans' => explode('-', $noTo)[0],
+                        'no_so' => null,
+                        'tanggal_order' => $tanggalKirim,
+                        'tanggal_kirim' => $tanggalKirim,
+                        'tanggal_diterima' => $this->excelDate($this->cell($cells, $map, 'tgl_terima')),
+                        'badan_usaha' => self::CS_ONLINE_BADAN_USAHA,
+                        'kode_gudang' => $dari,
+                        'nama_gudang' => $originWarehouse?->csa_name ?: $dari,
+                        'target_sheet' => self::CS_ONLINE_TARGET_SHEET,
+                        'tujuan_dealer' => $tujuan,
+                        'alamat_kirim' => $csOnlineAddresses[mb_strtoupper(trim($tujuan))] ?? null,
+                        'nama_kota' => $destWarehouse?->target_sheet ?: null,
+                        'brand' => null,
+                        'reff_note' => $this->cell($cells, $map, 'ref_note') ?: null,
+                        'total_nominal_sj' => 0.0,
+                        'qty_unit' => 0,
+                        'qty_koli' => 0,
+                        'berat' => 0.0,
+                        'ketentuan_biaya_kirim' => null,
+                        'nama_ekspedisi' => null,
+                        'no_resi_awb' => null,
+                        'biaya_kirim' => null,
+                        'status_pembayaran' => null,
+                        'status_pengiriman' => null,
+                        'ket_isi_unit' => null,
+                        'brand_values' => [],
+                    ];
+                }
+            } else {
+                if (! str_ends_with($noTo, '-01')
+                    || $dari !== self::ORIGIN_WAREHOUSE
+                    || $ke === self::ORIGIN_WAREHOUSE
+                    || ! $depots->has($ke)) {
+                    continue;
+                }
+
+                if (! isset($grouped[$noTo])) {
+                    $kota = (string) $depots[$ke]->target_sheet;
+                    $tujuan = 'DEPO '.$kota;
+                    $tanggalKirim = $this->excelDate($this->cell($cells, $map, 'tgl_kirim'));
+
+                    $grouped[$noTo] = [
+                        'no_sj' => $noTo,
+                        'no_trans' => explode('-', $noTo)[0],
+                        'no_so' => null,
+                        'tanggal_order' => $tanggalKirim,
+                        'tanggal_kirim' => $tanggalKirim,
+                        'tanggal_diterima' => $this->excelDate($this->cell($cells, $map, 'tgl_terima')),
+                        'badan_usaha' => self::BADAN_USAHA,
+                        'kode_gudang' => $dari,
+                        'nama_gudang' => $originName,
+                        'target_sheet' => self::TARGET_SHEET,
+                        'tujuan_dealer' => $tujuan,
+                        'alamat_kirim' => $addresses[$tujuan] ?? null,
+                        'nama_kota' => $kota,
+                        'brand' => null,
+                        'reff_note' => $this->cell($cells, $map, 'ref_note') ?: null,
+                        'total_nominal_sj' => 0.0,
+                        'qty_unit' => 0,
+                        'qty_koli' => 0,
+                        'berat' => 0.0,
+                        'ketentuan_biaya_kirim' => null,
+                        'nama_ekspedisi' => null,
+                        'no_resi_awb' => null,
+                        'biaya_kirim' => null,
+                        'status_pembayaran' => null,
+                        'status_pengiriman' => null,
+                        'ket_isi_unit' => null,
+                        'brand_values' => [],
+                    ];
+                }
             }
 
-            if (! isset($grouped[$noTo])) {
-                $kota = (string) $depots[$ke]->target_sheet;
-                $tujuan = 'DEPO '.$kota;
-                $tanggalKirim = $this->excelDate($this->cell($cells, $map, 'tgl_kirim'));
-
-                $grouped[$noTo] = [
-                    'no_sj' => $noTo,
-                    'no_trans' => explode('-', $noTo)[0],
-                    'no_so' => null,
-                    'tanggal_order' => $tanggalKirim,
-                    'tanggal_kirim' => $tanggalKirim,
-                    'tanggal_diterima' => $this->excelDate($this->cell($cells, $map, 'tgl_terima')),
-                    'badan_usaha' => self::BADAN_USAHA,
-                    'kode_gudang' => $dari,
-                    'nama_gudang' => $originName,
-                    'target_sheet' => self::TARGET_SHEET,
-                    'tujuan_dealer' => $tujuan,
-                    'alamat_kirim' => $addresses[$tujuan] ?? null,
-                    'nama_kota' => $kota,
-                    'brand' => null,
-                    'reff_note' => $this->cell($cells, $map, 'ref_note') ?: null,
-                    'total_nominal_sj' => 0.0,
-                    'qty_unit' => 0,
-                    'qty_koli' => 0,
-                    'berat' => 0.0,
-                    'ketentuan_biaya_kirim' => null,
-                    'nama_ekspedisi' => null,
-                    'no_resi_awb' => null,
-                    'biaya_kirim' => null,
-                    'status_pembayaran' => null,
-                    'status_pengiriman' => null,
-                    'ket_isi_unit' => null,
-                    'brand_values' => [],
-                ];
-            }
-
-            $nominal = (float) ($this->cell($cells, $map, 'jumlah') ?: 0);
-            $grouped[$noTo]['qty_unit'] += (int) ($this->cell($cells, $map, 'qty') ?: 0);
+            $hasAmountColumn = isset($map['jumlah']);
+            $qty = (int) ($this->cell($cells, $map, 'qty') ?: 0);
+            $nominal = $hasAmountColumn ? (float) ($this->cell($cells, $map, 'jumlah') ?: 0) : 0.0;
+            $grouped[$noTo]['qty_unit'] += $qty;
             $grouped[$noTo]['total_nominal_sj'] += $nominal;
 
             // Brand = kata pertama nama barang bernilai terbesar ("TECNO - HP 4G - ..." / "HP SAMSUNG ..." → TECNO / SAMSUNG);
-            // hadiah bernilai 0 tidak dihitung
+            // hadiah bernilai 0 tidak dihitung. Jika laporan tidak punya kolom Jumlah, bobot memakai qty.
             $words = preg_split('/[\s-]+/', strtoupper($this->cell($cells, $map, 'nama_item')), -1, PREG_SPLIT_NO_EMPTY) ?: [];
             $brand = ($words[0] ?? '') === 'HP' ? ($words[1] ?? '') : ($words[0] ?? '');
-            if ($brand !== '' && $nominal > 0) {
-                $grouped[$noTo]['brand_values'][$brand] = ($grouped[$noTo]['brand_values'][$brand] ?? 0) + $nominal;
+
+            if ($hasAmountColumn) {
+                if ($brand !== '' && $nominal > 0) {
+                    $grouped[$noTo]['brand_values'][$brand] = ($grouped[$noTo]['brand_values'][$brand] ?? 0) + $nominal;
+                }
+            } elseif ($brand !== '' && $qty > 0 && ! in_array($brand, self::FREEGIFT_BRAND_TOKENS, true)) {
+                $grouped[$noTo]['brand_values'][$brand] = ($grouped[$noTo]['brand_values'][$brand] ?? 0) + $qty;
             }
         }
 
@@ -218,6 +289,39 @@ class TransferOrderReportParser
     }
 
     /**
+     * Alamat tujuan terakhir per target_sheet yang alamatnya sudah diisi.
+     *
+     * @return array<string, string>
+     */
+    protected function targetSheetAddresses(string $targetSheet): array
+    {
+        $latestIds = CsaShipment::query()
+            ->selectRaw('max(id)')
+            ->where('target_sheet', $targetSheet)
+            ->whereNotNull('tujuan_dealer')
+            ->where('tujuan_dealer', '!=', '')
+            ->whereNotNull('alamat_kirim')
+            ->where('alamat_kirim', '!=', '')
+            ->groupBy('tujuan_dealer');
+
+        return CsaShipment::query()
+            ->whereIn('id', $latestIds)
+            ->pluck('alamat_kirim', 'tujuan_dealer')
+            ->mapWithKeys(fn (string $alamat, string $tujuan): array => [mb_strtoupper(trim($tujuan)) => $alamat])
+            ->all();
+    }
+
+    /**
+     * @param  array<string, string>  $cells
+     */
+    protected function isCsOnlinePreamble(array $cells): bool
+    {
+        $text = strtolower(implode(' ', array_diff_key($cells, ['_row' => true])));
+
+        return str_contains($text, 'complete online') || str_contains($text, 'cs online');
+    }
+
+    /**
      * @param  array<string, string>  $cells
      */
     protected function isHeader(array $cells): bool
@@ -256,7 +360,7 @@ class TransferOrderReportParser
             }
         }
 
-        foreach (['transaksi', 'dari', 'ke', 'jenis', 'qty', 'jumlah'] as $required) {
+        foreach (['transaksi', 'dari', 'ke', 'jenis', 'qty'] as $required) {
             if (! isset($map[$required])) {
                 throw new Exception("Kolom {$required} tidak ditemukan pada laporan realisasi TO");
             }
