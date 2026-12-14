@@ -197,9 +197,10 @@ class ProcessCsaImportJob implements ShouldQueue
     }
 
     /**
-     * Simpan TO dari laporan realisasi TO. Nomor ISSUE unik, jadi TO yang sudah ada di Data Pengiriman (hasil import
-     * spreadsheet, input manual, atau upload TO sebelumnya) tidak ditambah lagi. TO dari upload sebelumnya diperbarui
-     * seperti SJ CSA; di baris lain hanya tanggal diterima yang diisi dari laporan, itu pun kalau masih kosong.
+     * Simpan TO dari laporan realisasi TO. Nomor ISSUE unik per badan usaha, jadi TO yang sudah ada di Data Pengiriman
+     * untuk badan usaha yang sama (hasil import spreadsheet, input manual, atau upload TO sebelumnya) tidak ditambah
+     * lagi. TO dari upload sebelumnya diperbarui seperti SJ CSA; di baris lain hanya tanggal diterima yang diisi dari
+     * laporan, itu pun kalau masih kosong.
      *
      * @param  array<int, array<string, mixed>>  $items
      * @return array{0: int, 1: int, 2: int} [TO baru, TO yang diperbarui, TO yang sudah ada]
@@ -214,13 +215,13 @@ class ProcessCsaImportJob implements ShouldQueue
             $existing = CsaShipment::query()
                 ->whereIn('no_sj', array_column($chunk, 'no_sj'))
                 ->get()
-                ->groupBy('no_sj');
+                ->groupBy(fn (CsaShipment $shipment): string => $this->matchKey($shipment->no_sj, $shipment->badan_usaha));
 
             $records = [];
             $now = now();
 
             foreach ($chunk as $item) {
-                $rows = $existing->get($item['no_sj']);
+                $rows = $existing->get($this->matchKey($item['no_sj'], $item['badan_usaha']));
 
                 if ($rows === null) {
                     $totalNew++;

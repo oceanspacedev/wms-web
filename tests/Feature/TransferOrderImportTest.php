@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Filament\Resources\CsaImports\Pages\ListCsaImports;
 use App\Filament\Resources\CsaShipments\Pages\ListCsaShipments;
 use App\Jobs\ProcessCsaImportJob;
+use App\Models\BadanUsaha;
 use App\Models\CsaImport;
 use App\Models\CsaShipment;
 use App\Models\User;
@@ -215,6 +216,82 @@ class TransferOrderImportTest extends TestCase
             ->assertCanNotSeeTableRecords([$oldTransfer, $uploadedTransfer]);
     }
 
+    public function test_cs_online_transfer_report_without_jumlah_column_imports_under_cs_online(): void
+    {
+        WarehouseMapping::create([
+            'csa_code' => 'ON-GWJ',
+            'csa_name' => 'GUDANG ONLINE WJ',
+            'target_sheet' => 'CIREBON',
+            'is_active' => true,
+        ]);
+
+        // Alamat tujuan sebelumnya di depo CS ONLINE ikut dipakai ulang
+        $this->shipment('2611000001-01', [
+            'source' => CsaShipment::SOURCE_TO,
+            'badan_usaha' => 'CS ONLINE',
+            'target_sheet' => 'CS ONLINE',
+            'tujuan_dealer' => 'ON-GSJMS',
+            'alamat_kirim' => 'Jl. Petratean No. 011 Cirebon',
+        ]);
+
+        $import = $this->runImport($this->csOnlineReport([
+            ['A' => 1, 'B' => '0000002612-01', 'C' => self::SENT, 'H' => 'ON-GSCCR', 'J' => 'ON-GSJMS', 'K' => 'COMBINED', 'L' => self::RECEIVED, 'O' => 'HEAD OFFICE', 'Q' => 'HP VIVO Y04S 4GB 128GB VIOLET', 'S' => 1],
+            ['A' => 1, 'B' => '0000002612-01', 'C' => self::SENT, 'H' => 'ON-GSCCR', 'J' => 'ON-GSJMS', 'K' => 'COMBINED', 'L' => self::RECEIVED, 'O' => 'HEAD OFFICE', 'Q' => 'HP ITEL A100C 3GB 64GB BLACK', 'S' => 2],
+            ['A' => 2, 'B' => '2612000005-01', 'C' => self::SENT, 'H' => 'ON-GCRB', 'J' => 'ON-GWJ', 'K' => 'COMBINED', 'L' => self::RECEIVED, 'O' => 'GROS-WJ', 'Q' => 'HP REALME C100X 6GB 128GB', 'S' => 3],
+            // Non -01 dan gudang asal=tujuan dilewati
+            ['A' => 3, 'B' => '2612000005-02', 'C' => self::SENT, 'H' => 'ON-GCRB', 'J' => 'ON-GWJ', 'K' => 'RECEIVE', 'L' => self::RECEIVED, 'O' => 'GROS-WJ', 'Q' => 'HP REALME C100X 6GB 128GB', 'S' => 3],
+            ['A' => 4, 'B' => '2612000006-01', 'C' => self::SENT, 'H' => 'ON-GSCCR', 'J' => 'ON-GSCCR', 'K' => 'COMBINED', 'L' => self::RECEIVED, 'O' => 'HEAD OFFICE', 'Q' => 'HP VIVO Y04S', 'S' => 1],
+        ]));
+
+        $this->assertSame('completed', $import->status, (string) $import->error_message);
+        $this->assertSame(CsaImport::REPORT_TRANSFER, $import->report_type);
+        $this->assertSame(2, $import->total_new);
+
+        $csOnlineId = BadanUsaha::where('nama', 'CS ONLINE')->value('id');
+        $this->assertNotNull($csOnlineId);
+
+        $unmapped = CsaShipment::where('no_sj', '0000002612-01')->sole();
+        $this->assertSame(CsaShipment::SOURCE_TO, $unmapped->source);
+        $this->assertSame('CS ONLINE', $unmapped->badan_usaha);
+        $this->assertSame($csOnlineId, $unmapped->badan_usaha_id);
+        $this->assertSame('CS ONLINE', $unmapped->target_sheet);
+        $this->assertSame('ON-GSCCR', $unmapped->kode_gudang);
+        $this->assertSame('ON-GSJMS', $unmapped->tujuan_dealer);
+        $this->assertSame('Jl. Petratean No. 011 Cirebon', $unmapped->alamat_kirim);
+        $this->assertSame('ITEL', $unmapped->brand);
+        $this->assertSame(3, $unmapped->qty_unit);
+        $this->assertEquals(0, (float) $unmapped->total_nominal_sj);
+
+        $mapped = CsaShipment::where('no_sj', '2612000005-01')->sole();
+        $this->assertSame('GUDANG ONLINE WJ', $mapped->tujuan_dealer);
+        $this->assertSame('CIREBON', $mapped->nama_kota);
+        $this->assertSame('REALME', $mapped->brand);
+        $this->assertSame(3, $mapped->qty_unit);
+
+        $this->assertSame(0, CsaShipment::whereIn('no_sj', ['2612000005-02', '2612000006-01'])->count());
+    }
+
+    public function test_same_transfer_number_in_msi_and_cs_online_do_not_collide(): void
+    {
+        $msiImport = $this->runImport($this->report(
+            $this->transfer('2612000001-01', 'GMJKT', '[GMPDG   ]', 'ISSUE', [
+                ['TECNO - HP 4G - CAMON 50', 10, 45990000],
+            ]),
+        ));
+
+        $csOnlineImport = $this->runImport($this->csOnlineReport([
+            ['A' => 1, 'B' => '2612000001-01', 'C' => self::SENT, 'H' => 'ON-GSJMS', 'J' => 'ON-GSCCR', 'K' => 'COMBINED', 'L' => self::RECEIVED, 'O' => 'HEAD OFFICE', 'Q' => 'HP XIAOMI REDMI 15C', 'S' => 2],
+        ]));
+
+        $this->assertSame('completed', $msiImport->status);
+        $this->assertSame('completed', $csOnlineImport->status);
+        $this->assertSame(1, $msiImport->total_new);
+        $this->assertSame(1, $csOnlineImport->total_new);
+        $this->assertSame(2, CsaShipment::where('no_sj', '2612000001-01')->count());
+        $this->assertNotNull(CsaShipment::where('no_sj', '2612000001-01')->where('badan_usaha', 'PT. MEDIA SELULAR INDONESIA')->first());
+        $this->assertNotNull(CsaShipment::where('no_sj', '2612000001-01')->where('badan_usaha', 'CS ONLINE')->first());
+    }
+
     private function runImport(string $file): CsaImport
     {
         $import = CsaImport::create([
@@ -304,6 +381,50 @@ class TransferOrderImportTest extends TestCase
 
         foreach ([$header, ...$rows] as $cells) {
             $values = array_fill(0, 22, null);
+
+            foreach ($cells as $column => $value) {
+                $values[ord($column) - ord('A')] = $value;
+            }
+
+            $writer->addRow(Row::fromValues($values));
+        }
+
+        $writer->close();
+
+        return $path;
+    }
+
+    /**
+     * File .xlsx berformat laporan [XRSTOK23] milik COMPLETE ONLINE (tanpa kolom Harga Jual / Jumlah).
+     *
+     * @param  list<array<string, mixed>>  $rows
+     */
+    private function csOnlineReport(array $rows): string
+    {
+        $path = sys_get_temp_dir().DIRECTORY_SEPARATOR.uniqid('realisasi_to_csonline_').'.xlsx';
+        $header = [
+            'A' => 'No', 'B' => 'Transaksi', 'C' => 'Tgl Kirim', 'D' => 'Kode1', 'E' => 'Nama Pengirim1', 'F' => 'Kode2',
+            'G' => 'Nama Pengirim2', 'H' => 'Dari', 'I' => 'Transit', 'J' => 'Ke', 'K' => 'Jenis', 'L' => 'Tgl Terima',
+            'M' => 'Nama Penerima', 'N' => 'No', 'O' => 'Ref.Note', 'P' => 'Kode Item', 'Q' => 'Nama Item', 'R' => 'IMEI',
+            'S' => 'Qty', 'T' => 'Sat',
+        ];
+
+        $writer = new Writer;
+        $writer->openToFile($path);
+        $writer->getCurrentSheet()->setName('Lap, Realisasi Transfer Order');
+
+        $title = [
+            '[XRSTOK23] JAKA', 'LAPORAN REALISASI TRANSFER ANTAR GUDANG', 'COMPLETE ONLINE', 'Jl. Petratean No. 011 Crb',
+            '-', 'Dari Gudang: (semua)', 'Ke Gudang  : (semua)', 'Transit    : (semua)', 'Kode Item  : (semua)',
+            'Ref Note   : (semua)', 'Tgl Trx    : 01/12/2026 sd 14/12/2026',
+        ];
+
+        foreach ($title as $line) {
+            $writer->addRow(Row::fromValues([$line]));
+        }
+
+        foreach ([$header, ...$rows] as $cells) {
+            $values = array_fill(0, 20, null);
 
             foreach ($cells as $column => $value) {
                 $values[ord($column) - ord('A')] = $value;
