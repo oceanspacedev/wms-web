@@ -18,6 +18,7 @@ class ImportedAccountCreator
      * @param  string  $usernameSeed  teks asal username, mis. bagian email sebelum "@" atau nama lengkap
      * @param  string  $usernameFallback  awalan username kalau teks asalnya terlalu pendek
      * @param  ?int  $depoId  depo dari Master Depo, kalau sudah diketahui
+     * @param  ?Role  $role  role awal akun; default panel_user jika kosong
      * @return SendUserAccountActivatedWhatsAppJob pesan WhatsApp berisi password awal; belum dikirim, kirim lewat dispatchOneByOne()
      */
     public function create(
@@ -27,6 +28,7 @@ class ImportedAccountCreator
         string $usernameSeed,
         string $usernameFallback,
         ?int $depoId = null,
+        ?Role $role = null,
     ): SendUserAccountActivatedWhatsAppJob {
         $password = $this->readablePassword();
         $user = User::create([
@@ -37,7 +39,8 @@ class ImportedAccountCreator
             'password' => $password,
             'depo_id' => $depoId,
         ]);
-        $user->syncRoles([Role::firstOrCreate(['name' => Utils::getPanelUserRoleName(), 'guard_name' => 'web'])]);
+        $assignedRole = $role ?? Role::firstOrCreate(['name' => Utils::getPanelUserRoleName(), 'guard_name' => 'web']);
+        $user->syncRoles([$assignedRole]);
 
         return new SendUserAccountActivatedWhatsAppJob((int) $user->id, $password);
     }

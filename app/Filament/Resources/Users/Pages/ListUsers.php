@@ -70,7 +70,7 @@ class ListUsers extends ListRecords
             ->schema([
                 FileUpload::make('file')
                     ->label('File Excel (.xlsx)')
-                    ->helperText('Isi kolom Nama Lengkap dan Nomor WhatsApp. Kolom Depo boleh diisi nama atau kode depo (mis. Palembang / GMPLB). Username dibuat otomatis dari nama dan email dikosongkan; nomor WhatsApp yang sudah terdaftar tidak dibuat ulang, hanya depo-nya yang diperbarui.')
+                    ->helperText('Isi kolom Nama Lengkap dan Nomor WhatsApp. Kolom Depo (opsional) boleh nama/kode depo (mis. Palembang / GMPLB). Kolom Role / Jabatan (opsional): Admin → role Admin, Kurir/Driver/kosong → Panel User, Gudang → Gudang. Nomor WhatsApp yang sudah terdaftar tidak dibuat ulang, hanya depo/role-nya yang diperbarui.')
                     ->disk('local')
                     ->directory('user-imports')
                     ->acceptedFileTypes([
@@ -157,25 +157,46 @@ class ListUsers extends ListRecords
     }
 
     /**
-     * @param  array{created: list<string>, existing: list<string>, incomplete: list<string>, depo_updated?: list<string>, unknown_depo?: list<string>}  $result
+     * @param  array{
+     *     created: list<string>,
+     *     existing: list<string>,
+     *     incomplete: list<string>,
+     *     depo_updated?: list<string>,
+     *     role_updated?: list<string>,
+     *     unknown_depo?: list<string>,
+     *     unknown_role?: list<string>
+     * }  $result
      */
     private function notifyImportResult(array $result, string $createdTitle, string $incompleteLabel, string $emptyBody): void
     {
         $depoUpdated = $result['depo_updated'] ?? [];
+        $roleUpdated = $result['role_updated'] ?? [];
         $lines = collect([
             'Dibuat' => $result['created'],
             'Depo diperbarui' => $depoUpdated,
+            'Role diperbarui' => $roleUpdated,
             'Sudah punya akun' => $result['existing'],
             $incompleteLabel => $result['incomplete'],
             'Depo tidak ada di Master Depo' => $result['unknown_depo'] ?? [],
+            'Role tidak dikenali' => $result['unknown_role'] ?? [],
         ])
             ->filter()
             ->map(fn (array $names, string $label): string => "{$label} (".count($names).'): '.implode(', ', $names))
             ->values()
             ->all();
 
+        $titleParts = [count($result['created']).' '.$createdTitle];
+
+        if ($depoUpdated !== []) {
+            $titleParts[] = count($depoUpdated).' depo diperbarui';
+        }
+
+        if ($roleUpdated !== []) {
+            $titleParts[] = count($roleUpdated).' role diperbarui';
+        }
+
         Notification::make()
-            ->title(count($result['created']).' '.$createdTitle.($depoUpdated !== [] ? ' · '.count($depoUpdated).' depo diperbarui' : ''))
+            ->title(implode(' · ', $titleParts))
             ->body($lines === [] ? $emptyBody : implode('<br>', array_map('e', $lines)))
             ->success()
             ->persistent()

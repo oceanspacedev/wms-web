@@ -120,6 +120,65 @@ class UserSpreadsheetImportTest extends TestCase
         $this->assertFalse(User::query()->where('whatsapp_number', '6281200000006')->exists());
     }
 
+    public function test_role_column_assigns_admin_panel_user_and_gudang_automatically(): void
+    {
+        Queue::fake();
+        $palembang = Depo::factory()->create(['kode' => 'GMPLB', 'nama' => 'PALEMBANG']);
+        $adminRole = Role::findOrCreate('Admin', 'web');
+        $panelUserRole = Role::findOrCreate('panel_user', 'web');
+        $superAdminRole = Role::findOrCreate('super_admin', 'web');
+
+        $existingPanel = User::factory()->withVerifiedWhatsApp('6281200000015')->create([
+            'name' => 'Cepra Lama',
+            'depo_id' => $palembang->id,
+        ]);
+        $existingPanel->assignRole($panelUserRole);
+
+        $existingKeepRole = User::factory()->withVerifiedWhatsApp('6281200000016')->create([
+            'name' => 'Admin Lama',
+            'depo_id' => $palembang->id,
+        ]);
+        $existingKeepRole->assignRole($adminRole);
+
+        $superAdmin = User::factory()->withVerifiedWhatsApp('6281200000017')->create([
+            'name' => 'Super Admin',
+            'depo_id' => $palembang->id,
+        ]);
+        $superAdmin->assignRole($superAdminRole);
+
+        $result = app(UserSpreadsheetImporter::class)->import($this->spreadsheet([
+            UserSpreadsheetImporter::HEADERS,
+            ['Joko', '081200000011', 'Palembang', 'Admin'],
+            ['Khutbi', '081200000012', 'Palembang', 'Kurir'],
+            ['Bambang', '081200000013', 'Palembang', 'Driver'],
+            ['Staf Gudang', '081200000014', 'Palembang', 'Gudang'],
+            // Akun lama panel_user diubah ke Admin; akun lama dengan Role kosong tetap di role lamanya
+            ['Cepra Lama', '081200000015', 'Palembang', 'admin'],
+            ['Admin Lama', '081200000016', 'Palembang', ''],
+            // Super admin tidak boleh turun role lewat import Excel
+            ['Super Admin', '081200000017', 'Palembang', 'Kurir'],
+            // Super Admin dan role tak dikenal tidak boleh dibuat lewat import
+            ['Ilegal Super', '081200000018', 'Palembang', 'Super Admin'],
+            ['Role Asing', '081200000019', 'Palembang', 'Direktur Utama'],
+        ]), sendWhatsApp: false);
+
+        $this->assertSame(['Joko', 'Khutbi', 'Bambang', 'Staf Gudang'], $result['created']);
+        $this->assertSame(['Cepra Lama'], $result['role_updated']);
+        $this->assertSame(['Admin Lama', 'Super Admin'], $result['existing']);
+        $this->assertSame(['Ilegal Super (Super Admin)', 'Role Asing (Direktur Utama)'], $result['unknown_role']);
+
+        // Cocokkan case-insensitive ke role "Admin" yang sudah ada di Shield
+        $this->assertSame(['Admin'], User::query()->where('whatsapp_number', '6281200000011')->sole()->getRoleNames()->all());
+        $this->assertSame(['panel_user'], User::query()->where('whatsapp_number', '6281200000012')->sole()->getRoleNames()->all());
+        $this->assertSame(['panel_user'], User::query()->where('whatsapp_number', '6281200000013')->sole()->getRoleNames()->all());
+        $this->assertSame(['gudang'], User::query()->where('whatsapp_number', '6281200000014')->sole()->getRoleNames()->all());
+
+        $this->assertSame(['Admin'], $existingPanel->refresh()->getRoleNames()->all());
+        $this->assertSame(['Admin'], $existingKeepRole->refresh()->getRoleNames()->all());
+        $this->assertSame(['super_admin'], $superAdmin->refresh()->getRoleNames()->all());
+        $this->assertFalse(User::query()->whereIn('whatsapp_number', ['6281200000018', '6281200000019'])->exists());
+    }
+
     public function test_username_gets_a_suffix_when_already_taken(): void
     {
         User::factory()->withUsername('budi')->create();
