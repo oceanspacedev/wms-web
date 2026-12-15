@@ -5,10 +5,12 @@ namespace App\Models;
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
 use App\Support\MediaUrl;
 use App\Support\WhatsAppNumber;
+use BezhanSalleh\FilamentShield\Support\Utils;
 use BezhanSalleh\FilamentShield\Traits\HasPanelShield;
 use Database\Factories\UserFactory;
 use Filament\Models\Contracts\FilamentUser;
 use Filament\Models\Contracts\HasAvatar;
+use Filament\Panel;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -95,6 +97,17 @@ class User extends Authenticatable implements FilamentUser, HasAvatar
             'depo_id' => 'integer',
             'telegram_chat_id' => 'integer',
         ];
+    }
+
+    /**
+     * Semua akun yang memiliki role (Super Admin, Panel User, Admin, Gudang, atau role lain di Shield)
+     * diizinkan masuk ke panel; akses menu & aksi tetap dikontrol oleh permission masing-masing role.
+     */
+    public function canAccessPanel(Panel $panel): bool
+    {
+        return $this->hasRole(Utils::getSuperAdminName())
+            || $this->hasRole(Utils::getPanelUserRoleName())
+            || $this->roles()->exists();
     }
 
     public function canImpersonate(): bool
