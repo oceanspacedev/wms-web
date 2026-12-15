@@ -204,3 +204,72 @@
         }
     }
 }
+
+/* Scrollbar horizontal melayang di bawah layar untuk tabel lebar agar tidak perlu scroll ke paling bawah */
+.wms-sticky-table-scrollbar {
+    position: fixed;
+    bottom: 0;
+    z-index: 25;
+    height: 20px;
+    padding-block: 2px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    background: rgb(250 250 250 / 0.96);
+    border-top: 1px solid rgb(212 212 216);
+    box-shadow: 0 -4px 12px rgb(0 0 0 / 0.08);
+    backdrop-filter: blur(6px);
+}
+
+.dark .wms-sticky-table-scrollbar {
+    background: rgb(24 24 27 / 0.96);
+    border-top-color: rgb(63 63 70);
+    box-shadow: 0 -4px 14px rgb(0 0 0 / 0.4);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+    .wms-sticky-table-scrollbar {
+        scrollbar-width: auto;
+        scrollbar-color: rgb(113 113 122) rgb(228 228 231);
+    }
+
+    .dark .wms-sticky-table-scrollbar {
+        scrollbar-color: rgb(161 161 170) rgb(39 39 42);
+    }
+}
+
+.wms-sticky-table-scrollbar-track {
+    height: 1px;
+    pointer-events: none;
+}
+
+.wms-sticky-table-scrollbar::-webkit-scrollbar {
+    height: 14px;
+}
+
+.wms-sticky-table-scrollbar::-webkit-scrollbar-track {
+    background: rgb(228 228 231);
+    border-radius: 9999px;
+}
+
+.wms-sticky-table-scrollbar::-webkit-scrollbar-thumb {
+    background: rgb(113 113 122);
+    border-radius: 9999px;
+    border: 2px solid rgb(228 228 231);
+}
+
+.wms-sticky-table-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgb(63 63 70);
+}
+
+.dark .wms-sticky-table-scrollbar::-webkit-scrollbar-track {
+    background: rgb(39 39 42);
+}
+
+.dark .wms-sticky-table-scrollbar::-webkit-scrollbar-thumb {
+    background: rgb(161 161 170);
+    border: 2px solid rgb(39 39 42);
+}
+
+.dark .wms-sticky-table-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgb(212 212 216);
+}
