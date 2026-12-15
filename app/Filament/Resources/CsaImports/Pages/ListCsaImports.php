@@ -9,6 +9,7 @@ use Filament\Actions\CreateAction;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ListRecords;
 use Filament\Support\Enums\Width;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Storage;
 
 class ListCsaImports extends ListRecords
@@ -25,32 +26,58 @@ class ListCsaImports extends ListRecords
                 ->modalWidth(Width::Medium)
                 ->createAnother(false)
                 ->using(function (array $data): CsaImport {
-                    $relativePath = $data['excel_file'];
-                    $fullPath = Storage::disk('local')->path($relativePath);
-                    $fileName = basename($relativePath);
+                    $relativePaths = array_values(array_filter(
+                        Arr::wrap($data['excel_file'] ?? []),
+                        static fn (mixed $path): bool => is_string($path) && $path !== '',
+                    ));
+                    $originalNames = is_array($data['original_file_names'] ?? null)
+                        ? $data['original_file_names']
+                        : [];
 
-                    /** @var CsaImport $record */
-                    $record = CsaImport::create([
-                        'user_id' => auth()->id(),
-                        'file_name' => $fileName,
-                        'file_path' => $fullPath,
-                        'status' => 'pending',
-                        'total_raw_rows' => 0,
-                        'total_shipments' => 0,
-                        'total_synced' => 0,
-                    ]);
+                    /** @var CsaImport|null $lastRecord */
+                    $lastRecord = null;
 
-                    // Upload hanya menyimpan file; ekstraksi berjalan di antrean agar request tidak timeout
-                    ProcessCsaImportJob::dispatch($record);
+                    foreach ($relativePaths as $relativePath) {
+                        $fullPath = Storage::disk('local')->path($relativePath);
+                        $originalName = $originalNames[$relativePath] ?? null;
+                        $fileName = is_string($originalName) && trim($originalName) !== ''
+                            ? basename($originalName)
+                            : basename($relativePath);
 
-                    return $record;
+                        /** @var CsaImport $record */
+                        $record = CsaImport::create([
+                            'user_id' => auth()->id(),
+                            'file_name' => $fileName,
+                            'file_path' => $fullPath,
+                            'status' => 'pending',
+                            'total_raw_rows' => 0,
+                            'total_shipments' => 0,
+                            'total_synced' => 0,
+                        ]);
+
+                        // Upload hanya menyimpan file; ekstraksi berjalan di antrean agar request tidak timeout
+                        ProcessCsaImportJob::dispatch($record);
+
+                        $lastRecord = $record;
+                    }
+
+                    return $lastRecord ?? new CsaImport;
                 })
-                ->successNotification(
-                    Notification::make()
+                ->successNotification(function (array $data): Notification {
+                    $count = count(array_filter(
+                        Arr::wrap($data['excel_file'] ?? []),
+                        static fn (mixed $path): bool => is_string($path) && $path !== '',
+                    ));
+
+                    $body = $count > 1
+                        ? "{$count} file sedang diproses di belakang layar. Status di tabel akan diperbarui otomatis."
+                        : 'Data sedang diproses di belakang layar. Status di tabel akan diperbarui otomatis.';
+
+                    return Notification::make()
                         ->title('File berhasil diunggah')
-                        ->body('Data sedang diproses di belakang layar. Status di tabel akan diperbarui otomatis.')
-                        ->success()
-                ),
+                        ->body($body)
+                        ->success();
+                }),
         ];
     }
 }
