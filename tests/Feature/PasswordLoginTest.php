@@ -120,6 +120,34 @@ class PasswordLoginTest extends TestCase
         $this->assertGuest();
     }
 
+    public function test_admin_and_gudang_roles_can_sign_in_and_access_panel_without_panel_user_role(): void
+    {
+        foreach (['admin', 'gudang'] as $roleName) {
+            $role = Role::findOrCreate($roleName, 'web');
+            $user = User::factory()->create([
+                'email' => "{$roleName}@example.com",
+                'password' => 'secret-pass',
+            ]);
+            $user->assignRole($role);
+
+            Livewire::test(Login::class)
+                ->fillForm([
+                    'login' => "{$roleName}@example.com",
+                    'password' => 'secret-pass',
+                ])
+                ->call('authenticate')
+                ->assertRedirect('/admin');
+
+            $this->assertAuthenticatedAs($user);
+
+            $this->actingAs($user)
+                ->get('/admin')
+                ->assertOk();
+
+            auth()->logout();
+        }
+    }
+
     /**
      * @param  array<string, mixed>  $attributes
      */
