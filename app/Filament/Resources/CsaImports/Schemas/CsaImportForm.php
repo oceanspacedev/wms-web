@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\CsaImports\Schemas;
 
 use Filament\Forms\Components\FileUpload;
+use Filament\Forms\Components\Hidden;
 use Filament\Schemas\Schema;
 
 class CsaImportForm
@@ -16,6 +17,9 @@ class CsaImportForm
                     ->label('File Excel')
                     ->disk('local')
                     ->directory('csa_imports')
+                    ->multiple()
+                    ->appendFiles()
+                    ->storeFileNamesIn('original_file_names')
                     ->acceptedFileTypes([
                         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                         'application/octet-stream',
@@ -23,7 +27,9 @@ class CsaImportForm
                     ])
                     ->required()
                     ->maxSize(102400)
-                    ->helperText('Laporan penjualan CSA atau laporan realisasi TO. File diproses di belakang layar ke menu Data Pengiriman.'),
+                    ->helperText('Bisa pilih satu atau beberapa file sekaligus (laporan penjualan CSA / realisasi TO). Semua file diproses di belakang layar ke menu Data Pengiriman.'),
+
+                Hidden::make('original_file_names'),
             ]);
     }
 }

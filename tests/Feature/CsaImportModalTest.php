@@ -86,4 +86,51 @@ class CsaImportModalTest extends TestCase
         // Upload tidak lagi memproses/menyinkronkan di dalam request
         Queue::assertNotPushed(SyncToGoogleSheetJob::class);
     }
+
+    public function test_can_upload_multiple_excel_files_at_once_via_modal_action(): void
+    {
+        Queue::fake();
+        Storage::fake('local');
+
+        $this->actingAs($this->user);
+
+        $firstFile = UploadedFile::fake()->create('PENJUALAN_CVCS_DES_2026.xlsx', 100, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        $secondFile = UploadedFile::fake()->create('REALISASI_TO_CVCS_DES_2026.xlsx', 120, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        $thirdFile = UploadedFile::fake()->create('REALISASI_TO_CS_ONLINE_DES_2026.xlsx', 80, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+
+        Livewire::test(ListCsaImports::class)
+            ->callAction('create', [
+                'excel_file' => [$firstFile, $secondFile, $thirdFile],
+            ])
+            ->assertHasNoActionErrors()
+            ->assertNotified('File berhasil diunggah');
+
+        $this->assertDatabaseCount('csa_imports', 3);
+        $this->assertDatabaseHas('csa_imports', [
+            'user_id' => $this->user->id,
+            'file_name' => 'PENJUALAN_CVCS_DES_2026.xlsx',
+            'status' => 'pending',
+        ]);
+        $this->assertDatabaseHas('csa_imports', [
+            'user_id' => $this->user->id,
+            'file_name' => 'REALISASI_TO_CVCS_DES_2026.xlsx',
+            'status' => 'pending',
+        ]);
+        $this->assertDatabaseHas('csa_imports', [
+            'user_id' => $this->user->id,
+            'file_name' => 'REALISASI_TO_CS_ONLINE_DES_2026.xlsx',
+            'status' => 'pending',
+        ]);
+
+        Queue::assertPushed(ProcessCsaImportJob::class, 3);
+        Queue::assertNotPushed(SyncToGoogleSheetJob::class);
+    }
+
+    public function test_admin_table_pages_include_sticky_horizontal_scrollbar_script(): void
+    {
+        $this->actingAs($this->user)
+            ->get('/admin/csa-imports')
+            ->assertOk()
+            ->assertSee('wms-sticky-table-scrollbar', false);
+    }
 }
