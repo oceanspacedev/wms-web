@@ -730,9 +730,9 @@ class CsaExcelParserService
         $known = [
             'CIREBON' => 'CIREBON',
             'BANDUNG' => 'BANDUNG',
+            'ONLINE' => 'JAKARTA PC',
             'PIK' => 'JAKARTA PIK',
-            'ONLINE' => 'JAKARTA PIK',
-            'JAKARTA' => 'JAKARTA PC',
+            'JAKARTA' => 'JAKARTA PIK',
             'PURWOKERTO' => 'PURWOKERTO',
             'SURABAYA' => 'SURABAYA',
             'SEMARANG' => 'SEMARANG',
