@@ -31,7 +31,7 @@ class InformasiDataEvaluationTest extends TestCase
         $this->assertSame(23188, $result['total_shipments']);
         $this->assertIsArray($shipment);
         $this->assertSame('WMONL', $shipment['kode_gudang']);
-        $this->assertSame('JAKARTA PIK', $shipment['target_sheet']);
+        $this->assertSame('JAKARTA PC', $shipment['target_sheet']);
         $this->assertSame('SHOPEE - ONLINE SHOPEE', $shipment['tujuan_dealer']);
         $this->assertSame('ID268186114776M', $shipment['no_resi_awb']);
         $this->assertSame('TECNO', $shipment['brand']);
