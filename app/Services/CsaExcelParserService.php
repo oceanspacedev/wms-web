@@ -816,6 +816,7 @@ class CsaExcelParserService
                 str_contains($upperNama, 'KARYA MANDIRI') => 'KARYA MANDIRI',
                 str_contains($upperNama, 'SENTRAL CARGO') => 'SENTRAL CARGO',
                 str_contains($upperNama, 'WHIDI UTAMA') => 'WHIDI UTAMA',
+                str_contains($upperNama, 'TEBA EXPRESS') || str_contains($upperNama, 'TEBA EXPRES') => 'TEBA EXPRESS',
                 default => $nama,
             };
 
@@ -842,6 +843,8 @@ class CsaExcelParserService
             'DAKOTA' => 'Dakota Cargo',
             'LION PARCEL' => 'Lion Parcel',
             'LIONEL' => 'LIONEL EXPRESS',
+            'TEBA EXPRESS' => 'TEBA EXPRESS',
+            'TEBA EXPRES' => 'TEBA EXPRESS',
         ];
 
         if (isset($knownExpeditions[$upper])) {

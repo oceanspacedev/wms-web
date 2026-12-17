@@ -317,6 +317,36 @@ class DataPengirimanTest extends TestCase
 
         // Nilai lama di luar daftar tetap muncul agar tidak hilang saat diedit
         $this->assertArrayHasKey('JNT', ShipmentOptions::ekspedisi('SURABAYA', 'JNT'));
+
+        // Ekspedisi aktif dari Master Ekspedisi (termasuk TEBA EXPRESS) juga selalu muncul di dropdown cabang mana pun
+        $this->assertArrayHasKey('TEBA EXPRESS', ShipmentOptions::ekspedisi('SURABAYA'));
+        $this->assertArrayHasKey('LIONEL EXPRESS', ShipmentOptions::ekspedisi('SURABAYA'));
+        $this->assertArrayHasKey('TEBA EXPRESS', ShipmentOptions::ekspedisi('CIREBON'));
+    }
+
+    public function test_edit_form_selects_teba_express_and_can_register_new_master_expedition(): void
+    {
+        $shipment = $this->shipment('SJ-TEBA-01', 'CIREBON');
+
+        $this->actingAs($this->centralAdmin());
+
+        Livewire::test(ListCsaShipments::class)
+            ->callAction(TestAction::make('edit')->table($shipment), data: [
+                'nama_ekspedisi' => 'TEBA EXPRESS',
+                'no_resi_awb' => 'TX000000218410',
+            ])
+            ->assertHasNoFormErrors();
+
+        $this->assertSame('TEBA EXPRESS', $shipment->refresh()->nama_ekspedisi);
+        $this->assertSame('TX000000218410', $shipment->no_resi_awb);
+
+        $created = ShipmentOptions::registerExpedition('  Bintang   Express  ');
+        $this->assertSame('BINTANG EXPRESS', $created);
+        $this->assertDatabaseHas('expeditions', [
+            'name' => 'BINTANG EXPRESS',
+            'is_active' => true,
+        ]);
+        $this->assertArrayHasKey('BINTANG EXPRESS', ShipmentOptions::ekspedisi('SURABAYA'));
     }
 
     public function test_branch_admin_only_sees_own_branch_without_cabang_dropdown(): void
