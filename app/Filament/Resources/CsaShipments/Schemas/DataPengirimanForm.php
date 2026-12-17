@@ -128,10 +128,19 @@ class DataPengirimanForm
                             ->label('Ketentuan Biaya Kirim')
                             ->datalist(fn (Get $get): array => array_values(ShipmentOptions::ketentuanBiayaKirim(static::cabang($get))))
                             ->maxLength(255),
-                        TextInput::make('nama_ekspedisi')
+                        Select::make('nama_ekspedisi')
                             ->label('Nama Ekspedisi')
-                            ->datalist(fn (Get $get): array => array_values(ShipmentOptions::ekspedisi(static::cabang($get))))
-                            ->maxLength(255),
+                            ->placeholder('Pilih ekspedisi')
+                            ->options(fn (Get $get, ?CsaShipment $record): array => ShipmentOptions::ekspedisi(static::cabang($get), $record?->nama_ekspedisi))
+                            ->searchable()
+                            ->createOptionModalHeading('Tambah Ekspedisi Baru')
+                            ->createOptionForm([
+                                TextInput::make('name')
+                                    ->label('Nama Ekspedisi')
+                                    ->required()
+                                    ->maxLength(255),
+                            ])
+                            ->createOptionUsing(fn (array $data): string => ShipmentOptions::registerExpedition((string) $data['name'])),
                         TextInput::make('no_resi_awb')
                             ->label('No Resi AWB')
                             ->maxLength(100),

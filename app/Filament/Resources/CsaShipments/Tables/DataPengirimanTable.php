@@ -16,6 +16,7 @@ use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Support\Enums\Width;
@@ -396,10 +397,19 @@ class DataPengirimanTable
                     ->label('Ketentuan Biaya Kirim')
                     ->datalist(fn (): array => array_values(ShipmentOptions::ketentuanBiayaKirim(auth()->user()?->cabangScope())))
                     ->maxLength(255),
-                TextInput::make('nama_ekspedisi')
+                Select::make('nama_ekspedisi')
                     ->label('Nama Ekspedisi')
-                    ->datalist(fn (): array => array_values(ShipmentOptions::ekspedisi(auth()->user()?->cabangScope())))
-                    ->maxLength(255),
+                    ->placeholder('Pilih ekspedisi')
+                    ->options(fn (): array => ShipmentOptions::ekspedisi(auth()->user()?->cabangScope()))
+                    ->searchable()
+                    ->createOptionModalHeading('Tambah Ekspedisi Baru')
+                    ->createOptionForm([
+                        TextInput::make('name')
+                            ->label('Nama Ekspedisi')
+                            ->required()
+                            ->maxLength(255),
+                    ])
+                    ->createOptionUsing(fn (array $data): string => ShipmentOptions::registerExpedition((string) $data['name'])),
                 TextInput::make('status_pembayaran')
                     ->label('Status Pembayaran')
                     ->datalist(fn (): array => array_values(ShipmentOptions::statusPembayaran(auth()->user()?->cabangScope())))

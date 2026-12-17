@@ -7,6 +7,7 @@ use App\Models\CsaShipment;
 use App\Models\Expedition;
 use App\Models\WarehouseMapping;
 use App\Services\BadanUsahaResolver;
+use Illuminate\Support\Str;
 
 /**
  * Pilihan dropdown Data Pengiriman, mengikuti dropdown per tab di spreadsheet "Update Pengiriman"
@@ -55,6 +56,47 @@ final class ShipmentOptions
     public static function ekspedisi(?string $cabang = null, ?string $current = null): array
     {
         return self::forField('nama_ekspedisi', $cabang, $current, withMasterEkspedisi: true);
+    }
+
+    /**
+     * Daftarkan ekspedisi baru dari tombol "+" di dropdown Data Pengiriman ke Master Ekspedisi,
+     * agar otomatis muncul di seluruh cabang dan tidak perlu input manual berulang.
+     */
+    public static function registerExpedition(string $rawName): string
+    {
+        $name = Str::upper(Str::squish($rawName));
+
+        if ($name === '') {
+            return '';
+        }
+
+        $existing = Expedition::query()
+            ->whereRaw('UPPER(name) = ?', [$name])
+            ->first();
+
+        if ($existing !== null) {
+            if (! $existing->is_active) {
+                $existing->update(['is_active' => true]);
+            }
+
+            return $existing->name;
+        }
+
+        $baseCode = Str::upper((string) preg_replace('/[^A-Za-z0-9]+/', '', $name));
+        $baseCode = substr($baseCode !== '' ? $baseCode : 'EKSP', 0, 10);
+        $code = $baseCode;
+
+        for ($suffix = 2; Expedition::query()->where('code', $code)->exists(); $suffix++) {
+            $code = substr($baseCode, 0, max(1, 10 - strlen((string) $suffix))).$suffix;
+        }
+
+        $expedition = Expedition::create([
+            'name' => $name,
+            'code' => $code,
+            'is_active' => true,
+        ]);
+
+        return $expedition->name;
     }
 
     /**
@@ -127,7 +169,13 @@ final class ShipmentOptions
         $tab = self::configKey($cabang, array_keys($perTab));
 
         if ($tab !== null && ! empty($perTab[$tab][$field])) {
-            $options = self::clean($perTab[$tab][$field]);
+            $values = $perTab[$tab][$field];
+
+            if ($withMasterEkspedisi) {
+                $values = [...$values, ...self::masterExpeditions()];
+            }
+
+            $options = self::clean($values);
         } else {
             $options = CsaShipment::cached(
                 'shipment_options:base:'.$field.':'.($withMasterEkspedisi ? '1' : '0'),
@@ -140,12 +188,7 @@ final class ShipmentOptions
                         ->all();
 
                     if ($withMasterEkspedisi) {
-                        $masterExpeditions = Expedition::query()
-                            ->where('is_active', true)
-                            ->orderBy('name')
-                            ->pluck('name')
-                            ->all();
-                        $values = [...$values, ...$masterExpeditions];
+                        $values = [...$values, ...self::masterExpeditions()];
                     }
 
                     return self::clean($values);
@@ -166,6 +209,18 @@ final class ShipmentOptions
         }
 
         return $options;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function masterExpeditions(): array
+    {
+        return CsaShipment::cached('shipment_options:master_expeditions', fn (): array => Expedition::query()
+            ->where('is_active', true)
+            ->orderBy('name')
+            ->pluck('name')
+            ->all());
     }
 
     /**
