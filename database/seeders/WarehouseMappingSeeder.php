@@ -15,9 +15,9 @@ class WarehouseMappingSeeder extends Seeder
         $mappings = [
             ['csa_code' => 'GMCRB', 'csa_name' => 'GUDANG MSIS CIREBON', 'target_sheet' => 'CIREBON'],
             ['csa_code' => 'GMBDG', 'csa_name' => 'GUDANG MSIS BANDUNG', 'target_sheet' => 'BANDUNG'],
-            ['csa_code' => 'WMONL', 'csa_name' => 'GUDANG ONLINE PIK', 'target_sheet' => 'JAKARTA PIK'],
-            ['csa_code' => 'GMJKT', 'csa_name' => 'GUDANG MSIS JAKARTA', 'target_sheet' => 'JAKARTA PC'],
-            ['csa_code' => 'GBO', 'csa_name' => 'GUDANG BANDAR ONLINE', 'target_sheet' => 'JAKARTA PIK'],
+            ['csa_code' => 'WMONL', 'csa_name' => 'GUDANG ONLINE PIK', 'target_sheet' => 'JAKARTA PC'],
+            ['csa_code' => 'GMJKT', 'csa_name' => 'GUDANG MSIS JAKARTA', 'target_sheet' => 'JAKARTA PIK'],
+            ['csa_code' => 'GBO', 'csa_name' => 'GUDANG BANDAR ONLINE', 'target_sheet' => 'JAKARTA PC'],
             ['csa_code' => 'GMPWT', 'csa_name' => 'GUDANG MSIS PURWOKERTO', 'target_sheet' => 'PURWOKERTO'],
             ['csa_code' => 'GMSBY', 'csa_name' => 'GUDANG MSIS SURABAYA', 'target_sheet' => 'SURABAYA'],
             ['csa_code' => 'GMSMG', 'csa_name' => 'GUDANG MSIS SEMARANG', 'target_sheet' => 'SEMARANG'],

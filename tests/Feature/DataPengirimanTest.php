@@ -12,6 +12,7 @@ use App\Models\CsaShipment;
 use App\Models\Expedition;
 use App\Models\TrackingOrder;
 use App\Models\User;
+use App\Models\WarehouseMapping;
 use App\Services\CsaExcelParserService;
 use App\Services\DataPengirimanExporter;
 use App\Services\ShipmentSpreadsheetImporter;
@@ -347,6 +348,42 @@ class DataPengirimanTest extends TestCase
             'is_active' => true,
         ]);
         $this->assertArrayHasKey('BINTANG EXPRESS', ShipmentOptions::ekspedisi('SURABAYA'));
+    }
+
+    public function test_migration_swaps_jakarta_pik_and_jakarta_pc_mappings_and_shipments_safely(): void
+    {
+        WarehouseMapping::create(['csa_code' => 'GMJKT', 'csa_name' => 'GUDANG MSIS JAKARTA', 'target_sheet' => 'JAKARTA PC', 'is_active' => true]);
+        WarehouseMapping::create(['csa_code' => 'WMONL', 'csa_name' => 'GUDANG ONLINE PIK', 'target_sheet' => 'JAKARTA PIK', 'is_active' => true]);
+        WarehouseMapping::create(['csa_code' => 'GBO', 'csa_name' => 'GUDANG BANDAR ONLINE', 'target_sheet' => 'JAKARTA PIK', 'is_active' => true]);
+
+        $gmjktCsa = $this->shipment('SJ-GMJKT', 'JAKARTA PC', ['source' => CsaShipment::SOURCE_CSA, 'kode_gudang' => 'GMJKT', 'nama_gudang' => 'GUDANG MSIS JAKARTA', 'no_resi_awb' => 'RESI-MSI']);
+        $gjktCsa = $this->shipment('SJ-GJKT', 'JAKARTA PC', ['source' => CsaShipment::SOURCE_CSA, 'kode_gudang' => 'GJKT', 'nama_gudang' => 'GUDANG JAKARTA']);
+        $gmjktTo = $this->shipment('2610000001-01', 'JAKARTA PIK', ['source' => CsaShipment::SOURCE_TO, 'kode_gudang' => 'GMJKT', 'nama_gudang' => 'GUDANG MSIS JAKARTA']);
+        $gboOnline = $this->shipment('SJ-GBO', 'JAKARTA PIK', ['source' => CsaShipment::SOURCE_CSA, 'kode_gudang' => 'GBO', 'nama_gudang' => 'GUDANG BANDAR ONLINE', 'tujuan_dealer' => 'BANDAR HP NUSANTARA - TIKTOK']);
+        $gtoOnline = $this->shipment('SJ-GTO', 'JAKARTA PIK', ['source' => CsaShipment::SOURCE_CSA, 'kode_gudang' => 'GTO', 'nama_gudang' => 'GUDANG TECHNO ONLINE']);
+        $wmonlOnline = $this->shipment('SJ-WMONL', 'JAKARTA PIK', ['source' => CsaShipment::SOURCE_CSA, 'kode_gudang' => 'WMONL', 'nama_gudang' => 'GUDANG ONLINE PIK']);
+        $onStore = $this->shipment('SJ-ON', 'JAKARTA PIK', ['source' => CsaShipment::SOURCE_CSA, 'kode_gudang' => 'ON-TTVP', 'nama_gudang' => 'GUDANG TOKO TUPAREV ONLINE']);
+        $oraimoPik = $this->shipment('SJ-G01', 'JAKARTA PIK', ['source' => CsaShipment::SOURCE_CSA, 'kode_gudang' => 'G01', 'nama_gudang' => 'GD ORAIMO JAKARTA PIK']);
+
+        $migration = require database_path('migrations/2026_12_17_133638_swap_jakarta_pik_and_jakarta_pc_mappings_and_shipments.php');
+        $migration->up();
+        // Idempotent: dijalankan kedua kali hasilnya tetap sama
+        $migration->up();
+
+        $this->assertSame('JAKARTA PIK', WarehouseMapping::where('csa_code', 'GMJKT')->value('target_sheet'));
+        $this->assertSame('JAKARTA PC', WarehouseMapping::where('csa_code', 'WMONL')->value('target_sheet'));
+        $this->assertSame('JAKARTA PC', WarehouseMapping::where('csa_code', 'GBO')->value('target_sheet'));
+
+        $this->assertSame('JAKARTA PIK', $gmjktCsa->refresh()->target_sheet);
+        $this->assertSame('RESI-MSI', $gmjktCsa->no_resi_awb);
+        $this->assertSame('JAKARTA PIK', $gjktCsa->refresh()->target_sheet);
+        $this->assertSame('JAKARTA PIK', $gmjktTo->refresh()->target_sheet);
+        $this->assertSame('JAKARTA PIK', $oraimoPik->refresh()->target_sheet);
+
+        $this->assertSame('JAKARTA PC', $gboOnline->refresh()->target_sheet);
+        $this->assertSame('JAKARTA PC', $gtoOnline->refresh()->target_sheet);
+        $this->assertSame('JAKARTA PC', $wmonlOnline->refresh()->target_sheet);
+        $this->assertSame('JAKARTA PC', $onStore->refresh()->target_sheet);
     }
 
     public function test_branch_admin_only_sees_own_branch_without_cabang_dropdown(): void
