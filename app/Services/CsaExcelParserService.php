@@ -182,7 +182,7 @@ class CsaExcelParserService
 
             $rawRowCount++;
             $this->accumulateSalesRow($cells, $headerMap, $groupedShipments, $warehouseMappings, $badanUsaha);
-            $this->accumulateSalesItem($cells, $headerMap, $items);
+            $this->accumulateSalesItem($cells, $headerMap, $items, $badanUsaha);
         }
 
         if ($headerMap === []) {
@@ -308,21 +308,26 @@ class CsaExcelParserService
     protected function buildHeaderMap(array $headerCells): array
     {
         $labels = $this->labels($headerCells);
-        $gudangColumn = $this->findColumn($labels, ['gudang'], true);
-        // Kode gudang = kolom "Kode" tepat sebelum "Gudang". Ekspor terjadwal [XSCHRUN] tidak punya kolom "Gudang";
-        // di sana kode gudang adalah "Kode" tepat sebelum "Bank"
-        $kodeGudang = $this->kodeColumnBefore($labels, $gudangColumn ?? $this->findColumn($labels, ['bank'], true));
+        $gudangColumn = $this->findColumn($labels, ['gudang'], true)
+            ?? $this->findColumn($labels, ['nama gudang'], true);
+        // Kode gudang = kolom "Kode Gudang" langsung, atau "Kode" tepat sebelum "Gudang".
+        // Ekspor terjadwal [XSCHRUN] tidak punya kolom "Gudang"; di sana kode gudang adalah "Kode" tepat sebelum "Bank".
+        $kodeGudang = $this->findColumn($labels, ['kode gudang'], true)
+            ?? $this->kodeColumnBefore($labels, $gudangColumn ?? $this->findColumn($labels, ['bank'], true));
 
         $map = [
-            'tanggal' => $this->findColumn($labels, ['tanggal'], true),
+            'tanggal' => $this->findColumn($labels, ['tanggal'], true)
+                ?? $this->findColumn($labels, ['tanggal transaksi'], true),
             'no_trans' => $this->findColumn($labels, ['no trans']),
             'no_so' => $this->findColumn($labels, ['nomor so']),
             'no_faktur' => $this->findColumn($labels, ['no faktur']),
             'no_sj' => $this->findColumn($labels, ['nomor sj']),
             'kode_gudang' => $kodeGudang,
             'nama_gudang' => $gudangColumn,
-            'customer' => $this->findColumn($labels, ['customer'], true),
+            'customer' => $this->findColumn($labels, ['customer'], true)
+                ?? $this->findColumn($labels, ['nama customer'], true),
             'resi' => $this->findColumn($labels, ['nomor resi', 'resi']),
+            'memo_header' => $this->findColumn($labels, ['memo header'], true),
             'reff_note' => $this->findColumn($labels, ['ref.note', 'ref note', 'reffnote']),
             'kode_barang' => $this->findColumn($labels, ['kode barang']),
             'nama_barang' => $this->findColumn($labels, ['nama barang']),
@@ -371,14 +376,36 @@ class CsaExcelParserService
      * @param  array<string, string>  $cells
      * @param  array<string, string>  $map
      */
-    protected function namaGudang(array $cells, array $map): string
+    protected function namaGudang(array $cells, array $map, ?string $badanUsaha = null): string
     {
         if ($map['nama_gudang'] !== null) {
             return $this->cell($cells, $map, 'nama_gudang');
         }
 
-        $this->warehouseNames ??= WarehouseMapping::query()->whereNotNull('csa_name')->pluck('csa_name', 'csa_code')->all()
-            + DB::table('csa_import_items')->whereNotNull('nama_gudang')->pluck('nama_gudang', 'kode_gudang')->all();
+        if ($this->warehouseNames === null) {
+            $fromMappings = WarehouseMapping::query()
+                ->whereNotNull('csa_name')
+                ->pluck('csa_name', 'csa_code')
+                ->all();
+
+            $buId = $badanUsaha !== null ? $this->badanUsahaResolver->resolveId($badanUsaha) : null;
+            $fromSameCompany = $buId !== null
+                ? DB::table('csa_shipments')
+                    ->where('badan_usaha_id', $buId)
+                    ->whereNotNull('nama_gudang')
+                    ->where('nama_gudang', '!=', '')
+                    ->pluck('nama_gudang', 'kode_gudang')
+                    ->all()
+                : [];
+
+            $fromItems = DB::table('csa_import_items')
+                ->whereNotNull('nama_gudang')
+                ->where('nama_gudang', '!=', '')
+                ->pluck('nama_gudang', 'kode_gudang')
+                ->all();
+
+            $this->warehouseNames = $fromMappings + $fromSameCompany + $fromItems;
+        }
 
         return trim((string) ($this->warehouseNames[$this->cell($cells, $map, 'kode_gudang')] ?? ''));
     }
@@ -465,7 +492,7 @@ class CsaExcelParserService
         }
 
         $kodeGudang = trim($this->cell($cells, $map, 'kode_gudang'));
-        $namaGudang = $this->namaGudang($cells, $map);
+        $namaGudang = $this->namaGudang($cells, $map, $badanUsaha);
         $targetSheet = $warehouseMappings[$kodeGudang] ?? $this->guessTargetSheet($namaGudang, $kodeGudang);
         $qty = (int) ($this->cell($cells, $map, 'qty') !== '' ? $this->cell($cells, $map, 'qty') : 0);
         $nominal = (float) ($this->cell($cells, $map, 'nominal') !== '' ? $this->cell($cells, $map, 'nominal') : 0);
@@ -475,6 +502,10 @@ class CsaExcelParserService
         $reffNote = trim($this->cell($cells, $map, 'reff_note'));
         $namaBarang = trim($this->cell($cells, $map, 'nama_barang'));
         [$namaEkspedisi, $noResiAwb] = $this->resolveEkspedisiAndResi($this->cell($cells, $map, 'resi'));
+
+        if ($namaEkspedisi === null && $noResiAwb === null) {
+            [$namaEkspedisi, $noResiAwb] = $this->resolveEkspedisiAndResiFromMemo($this->cell($cells, $map, 'memo_header'));
+        }
 
         if (! isset($grouped[$key])) {
             $grouped[$key] = $this->blankShipment($key, $noSj, [
@@ -524,7 +555,7 @@ class CsaExcelParserService
      * @param  array<string, string>  $map
      * @param  array<string, array<string, mixed>>  $items
      */
-    protected function accumulateSalesItem(array $cells, array $map, array &$items): void
+    protected function accumulateSalesItem(array $cells, array $map, array &$items, ?string $badanUsaha = null): void
     {
         $kodeBarang = $this->cell($cells, $map, 'kode_barang');
         $namaBarang = $this->cell($cells, $map, 'nama_barang');
@@ -541,7 +572,7 @@ class CsaExcelParserService
 
             $items[$key] = [
                 'kode_gudang' => $kodeGudang !== '' ? $kodeGudang : '-',
-                'nama_gudang' => $this->namaGudang($cells, $map) ?: null,
+                'nama_gudang' => $this->namaGudang($cells, $map, $badanUsaha) ?: null,
                 'kode_barang' => $kodeBarang !== '' ? $kodeBarang : '-',
                 'nama_barang' => $namaBarang !== '' ? $namaBarang : $kodeBarang,
                 'model' => $model !== '' ? $model : $kodeBarang,
@@ -828,7 +859,9 @@ class CsaExcelParserService
             'PO BERSAUDARA' => 'PO BERSAUDARA',
             'J&T' => 'J&T Express',
             'J&T EXPRESS' => 'J&T Express',
+            'J&T-MP' => 'J&T Express',
             'JNT' => 'J&T Express',
+            'JNT EXPRESS' => 'J&T Express',
             'JNE' => 'JNE Express',
             'SICEPAT' => 'SiCepat Ekspres',
             '21 EXPRESS' => '21 EXPRES',
@@ -874,5 +907,52 @@ class CsaExcelParserService
 
         // 5. Default: Nilai adalah nomor resi / AWB
         return [null, $raw];
+    }
+
+    /**
+     * Ekstrak ekspedisi dan nomor resi dari kolom "Memo Header" ketika laporan tidak punya kolom "Nomor Resi"
+     * (mis. order Forstok: "shipping_provider : J&T Express;tracking_number : JY...;" atau memo "21 EXPRESS;RESI ...").
+     *
+     * @return array{0: ?string, 1: ?string} [nama_ekspedisi, no_resi_awb]
+     */
+    protected function resolveEkspedisiAndResiFromMemo(?string $memo): array
+    {
+        $memo = trim((string) $memo);
+        if ($memo === '') {
+            return [null, null];
+        }
+
+        $tracking = null;
+        if (preg_match('/tracking_number\s*:\s*([^;]+)/i', $memo, $trackingMatch) === 1) {
+            $candidate = trim($trackingMatch[1]);
+            if ($candidate !== '' && $candidate !== '-' && $candidate !== '0') {
+                $tracking = $candidate;
+            }
+        }
+
+        $provider = null;
+        if (preg_match('/shipping_provider\s*:\s*([^;]+)/i', $memo, $providerMatch) === 1) {
+            $candidate = trim($providerMatch[1]);
+            if ($candidate !== '' && $candidate !== '-') {
+                [$resolvedProvider] = $this->resolveEkspedisiAndResi($candidate);
+                $provider = $resolvedProvider ?? $candidate;
+            }
+        }
+
+        if ($provider !== null || $tracking !== null) {
+            if ($provider === null && $tracking !== null) {
+                return $this->resolveEkspedisiAndResi($tracking);
+            }
+
+            return [$provider, $tracking];
+        }
+
+        if (preg_match('/(?:^|;)\s*([^;]+?)\s*;\s*RESI\s+([A-Z0-9\-]+)/i', $memo, $resiMatch) === 1) {
+            [$resolvedEksp] = $this->resolveEkspedisiAndResi(trim($resiMatch[1]));
+
+            return [$resolvedEksp, trim($resiMatch[2])];
+        }
+
+        return [null, null];
     }
 }

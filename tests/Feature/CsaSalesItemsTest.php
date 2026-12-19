@@ -5,8 +5,10 @@ namespace Tests\Feature;
 use App\Filament\Resources\CsaImports\Pages\ViewCsaImport;
 use App\Filament\Resources\CsaImports\RelationManagers\ItemsRelationManager;
 use App\Jobs\ProcessCsaImportJob;
+use App\Models\BadanUsaha;
 use App\Models\CsaImport;
 use App\Models\CsaImportItem;
+use App\Models\CsaShipment;
 use App\Models\User;
 use App\Models\WarehouseMapping;
 use App\Services\CsaExcelParserService;
@@ -111,6 +113,110 @@ class CsaSalesItemsTest extends TestCase
         $this->assertSame('GUDANG ONLINE PIK', $item->nama_gudang);
         $this->assertSame('TECNO', $item->brand);
         $this->assertSame(2, $item->qty);
+    }
+
+    public function test_sales_report_with_tanggal_transaksi_kode_gudang_nama_customer_and_memo_header_is_imported(): void
+    {
+        $smi = BadanUsaha::firstOrCreate(['nama' => 'PT. SATU MEDIA INDONESIA'], ['is_active' => true]);
+        $top = BadanUsaha::firstOrCreate(['nama' => 'CV. TOP SELULAR'], ['is_active' => true]);
+
+        // G01 dipakai lintas badan usaha dengan nama berbeda; parser harus memprioritaskan histori badan usaha yang sama
+        CsaShipment::create([
+            'source' => CsaShipment::SOURCE_CSA,
+            'no_sj' => 'OLD-SMI-G01',
+            'badan_usaha' => 'PT SATU MEDIA INDONESIA',
+            'badan_usaha_id' => $smi->id,
+            'kode_gudang' => 'G01',
+            'nama_gudang' => 'GD ORAIMO JAKARTA PIK',
+            'target_sheet' => 'JAKARTA PIK',
+            'qty_unit' => 1,
+            'total_nominal_sj' => 100000,
+        ]);
+        CsaShipment::create([
+            'source' => CsaShipment::SOURCE_CSA,
+            'no_sj' => 'OLD-SMI-GTO',
+            'badan_usaha' => 'PT SATU MEDIA INDONESIA',
+            'badan_usaha_id' => $smi->id,
+            'kode_gudang' => 'GTO',
+            'nama_gudang' => 'GUDANG TECHNO ONLINE',
+            'target_sheet' => 'JAKARTA PC',
+            'qty_unit' => 1,
+            'total_nominal_sj' => 100000,
+        ]);
+        CsaShipment::create([
+            'source' => CsaShipment::SOURCE_CSA,
+            'no_sj' => 'OLD-TOP-G01',
+            'badan_usaha' => 'CV. TOP SELULAR',
+            'badan_usaha_id' => $top->id,
+            'kode_gudang' => 'G01',
+            'nama_gudang' => 'GD UTAMA',
+            'target_sheet' => 'G01',
+            'qty_unit' => 1,
+            'total_nominal_sj' => 100000,
+        ]);
+
+        $path = sys_get_temp_dir().DIRECTORY_SEPARATOR.uniqid('buku_penjualan_smi_').'.xlsx';
+        $writer = new Writer;
+        $writer->openToFile($path);
+        $writer->getCurrentSheet()->setName('Lap, Buku Penjualan');
+
+        foreach ([
+            '[XRJUAL03] JAKA',
+            'LAPORAN BUKU PENJUALAN LANGSUNG, PENJUALAN (SJ)',
+            'PT SATU MEDIA INDONESIA',
+            'Jl. Petratean No. 11 Crb -',
+            'Tanggal : 01/12/2026 sd 18/12/2026 (Tanggal Transaksi)',
+            'Gudang  : (semua)',
+            'KodeItem: 12010090 sd ZR06',
+        ] as $line) {
+            $writer->addRow(Row::fromValues([$line]));
+        }
+
+        $writer->addRow(Row::fromValues([
+            'No', 'Tanggal Transaksi', 'Jt.Tempo', 'No Trans.', 'Nomor SJ', 'Kode Gudang', 'Kode Customer', 'Alias',
+            'Nama Customer', 'PrceCode', 'Ref.Note', 'Kode Sales', 'Sales Person', 'Memo Header', 'Kode Barang',
+            'Nama Barang', 'Kode SKU', 'Family Code', 'Qty', 'IMEI', 'Harga Satuan', 'Hrg Satuan (+PPN)',
+            'OMZET DPP+PPN', 'Jumlah',
+        ]));
+
+        $writer->addRow(Row::fromValues([
+            1, 46357, 46371, '2612009110', '2612000001', 'GTO', 'OT102', 'TIKTOK ORAIMO',
+            'TIKTOK ORAIMO', 'O1', 'ORAIMO - DP PRIMA CENTER', 'ONLINE', 'ONLINE',
+            'Forstok Order: 165178380;Shipping :;shipping_provider : J&T Express;tracking_number   : JY2445942853;',
+            '52100043', 'SMART WATCH ORAIMO OSW-804', 'OSW-804', 'ORAIMO', 1, '-', 178288.29, 197900, 197900, 178288.29,
+        ]));
+        $writer->addRow(Row::fromValues([
+            2, 46358, 46372, '2612009111', '2612000002', 'G01', 'C001', 'DEALER A',
+            'TOKO DEALER A', 'O1', 'ORAIMO - DP JAKARTA PIK', 'S01', 'SALES A',
+            '21 EXPRESS;RESI 100239850084;',
+            '52100044', 'CHARGER ORAIMO', 'OCW-1', 'ORAIMO', 2, '-', 50000, 55500, 111000, 100000,
+        ]));
+        $writer->close();
+
+        $import = $this->runImport($path);
+
+        $this->assertSame('completed', $import->status, (string) $import->error_message);
+        $this->assertSame('2026-12-01', $import->period_start->format('Y-m-d'));
+        $this->assertSame('2026-12-18', $import->period_end->format('Y-m-d'));
+
+        $online = $import->shipments()->where('no_sj', '2612000001')->sole();
+        $this->assertSame('PT. SATU MEDIA INDONESIA', $online->badan_usaha);
+        $this->assertSame('2026-12-01', $online->tanggal_kirim->format('Y-m-d'));
+        $this->assertSame('GTO', $online->kode_gudang);
+        $this->assertSame('GUDANG TECHNO ONLINE', $online->nama_gudang);
+        $this->assertSame('JAKARTA PC', $online->target_sheet);
+        $this->assertSame('TIKTOK ORAIMO', $online->tujuan_dealer);
+        $this->assertSame('ORAIMO', $online->brand);
+        $this->assertSame('J&T Express', $online->nama_ekspedisi);
+        $this->assertSame('JY2445942853', $online->no_resi_awb);
+
+        $pik = $import->shipments()->where('no_sj', '2612000002')->sole();
+        $this->assertSame('G01', $pik->kode_gudang);
+        $this->assertSame('GD ORAIMO JAKARTA PIK', $pik->nama_gudang);
+        $this->assertSame('JAKARTA PIK', $pik->target_sheet);
+        $this->assertSame('TOKO DEALER A', $pik->tujuan_dealer);
+        $this->assertSame('21 EXPRES', $pik->nama_ekspedisi);
+        $this->assertSame('100239850084', $pik->no_resi_awb);
     }
 
     public function test_processing_the_same_upload_again_replaces_its_item_summary(): void
