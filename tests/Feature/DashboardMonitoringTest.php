@@ -232,6 +232,7 @@ class DashboardMonitoringTest extends TestCase
             'no_resi_awb' => null,
         ]);
 
+        Expedition::query()->update(['is_active' => false]);
         $expedition = Expedition::create(['name' => 'RAX', 'code' => 'RAX', 'is_active' => true]);
         ExpeditionRateCard::create([
             'expedition_id' => $expedition->id,

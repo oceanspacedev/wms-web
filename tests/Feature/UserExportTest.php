@@ -64,6 +64,27 @@ class UserExportTest extends TestCase
             ->assertActionHidden('importTalentaCouriers');
     }
 
+    public function test_only_the_user_who_requested_an_export_can_download_it(): void
+    {
+        $disk = Storage::fake('local');
+        $owner = $this->userAdmin(['ViewAny:User'], role: 'admin_viewer');
+        $other = $this->userAdmin(['ViewAny:User'], role: 'admin_viewer');
+        $export = Export::create([
+            'user_id' => $owner->id,
+            'exporter' => UserExporter::class,
+            'file_disk' => 'local',
+            'file_name' => 'users',
+            'total_rows' => 1,
+            'completed_at' => now(),
+        ]);
+        $disk->put($export->getFileDirectory().'/users.xlsx', 'users');
+        $url = route('filament.exports.download', ['export' => $export, 'format' => 'xlsx']);
+
+        $this->getJson($url)->assertUnauthorized();
+        $this->actingAs($other)->get($url)->assertForbidden();
+        $this->actingAs($owner)->get($url)->assertDownload('users.xlsx');
+    }
+
     /**
      * @return list<list<mixed>>
      */
