@@ -16,24 +16,14 @@
     fill: #25d366;
 }
 
-/* Logo WMS berbentuk tulisan lebar, jadi sidebar memakai ukuran logo SAM, bukan kotak ikon bawaan tema. */
-.mky-si img[src$='/images/logo.svg'] {
+/* Logo WMS berbentuk tulisan lebar. Letak dan tingginya mengikuti tema, aturan ini hanya menjaga rasio gambarnya. */
+.mky-si img[src$='/images/logo.svg'],
+.mky-sidebar-mobile-panel img[src$='/images/logo.svg'] {
     width: auto;
-    height: 1.75rem;
-    max-width: 6rem;
-    object-fit: contain;
 }
 
 .mky-si-collapsed img[src$='/images/logo.svg'] {
-    height: 1rem;
-    max-width: 2rem;
-}
-
-.mky-sidebar-mobile-panel img[src$='/images/logo.svg'] {
-    width: auto;
-    height: 2rem;
-    max-width: 7rem;
-    object-fit: contain;
+    width: 1.5rem;
 }
 
 /* Pastikan area konten tabel Filament & Mekaya memanfaatkan 100% lebar layar */
