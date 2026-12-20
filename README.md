@@ -210,7 +210,7 @@ Melalui **Filament Shield**, akses fitur dibagi secara hierarkis:
 ### Kebutuhan Sistem (Prerequisites)
 * **PHP:** >= 8.3 (Disarankan PHP 8.4)
 * **Composer:** 2.x
-* **Node.js & NPM:** Node.js 20+
+* **Node.js & NPM:** Node.js 20.19+ atau 22.12+ untuk build (Vite 8), dan 22.13+ untuk `composer run dev`
 * **Database:** SQLite (lokal dev) atau MySQL/PostgreSQL (staging/produksi)
 * **Redis Server:** (Wajib untuk Laravel Horizon & asynchronous queues)
 
@@ -258,6 +258,11 @@ Melalui **Filament Shield**, akses fitur dibagi secara hierarkis:
    ```
 
 6. **Build Aset Frontend & Jalankan Server:**
+   ```bash
+   # Satu perintah untuk server Laravel, Horizon, Pail, dan Vite
+   composer run dev
+   ```
+   Atau jalankan satu per satu:
    ```bash
    # Terminal 1: Vite asset builder / watcher
    npm run dev
