@@ -134,7 +134,8 @@
                 "issues": "https://github.com/anthropics/anthropic-sdk-php/issues",
                 "source": "https://github.com/anthropics/anthropic-sdk-php/tree/v1.14.0"
             },
-            "time": "2026-11-24T20:59:27+00:00"
+            "time": "2026-11-24T20:59:27+00:00",
+            "published-time": "2026-11-24T21:01:26+00:00"
         },
         {
             "name": "aws/aws-crt-php",
@@ -5675,7 +5676,8 @@
                 "issues": "https://github.com/open-telemetry/opentelemetry-php/issues",
                 "source": "https://github.com/open-telemetry/opentelemetry-php"
             },
-            "time": "2026-11-26T01:07:02+00:00"
+            "time": "2026-11-26T01:07:02+00:00",
+            "published-time": "2026-11-26T01:12:13+00:00"
         },
         {
             "name": "open-telemetry/context",
@@ -5733,7 +5735,8 @@
                 "issues": "https://github.com/open-telemetry/opentelemetry-php/issues",
                 "source": "https://github.com/open-telemetry/opentelemetry-php"
             },
-            "time": "2026-11-05T11:54:49+00:00"
+            "time": "2026-11-05T11:54:49+00:00",
+            "published-time": "2026-11-05T12:00:45+00:00"
         },
         {
             "name": "openspout/openspout",
@@ -5973,7 +5976,8 @@
                 "issues": "https://github.com/php-http/discovery/issues",
                 "source": "https://github.com/php-http/discovery/tree/1.21.0"
             },
-            "time": "2026-11-29T13:21:59+00:00"
+            "time": "2026-11-29T13:21:59+00:00",
+            "published-time": "2026-11-29T13:22:22+00:00"
         },
         {
             "name": "phpoffice/phpspreadsheet",
@@ -7457,7 +7461,8 @@
                 "issues": "https://github.com/standard-webhooks/standard-webhooks/issues",
                 "source": "https://github.com/standard-webhooks/standard-webhooks/tree/v1.3.0"
             },
-            "time": "2026-11-17T21:25:35+00:00"
+            "time": "2026-11-17T21:25:35+00:00",
+            "published-time": "2026-11-18T20:39:01+00:00"
         },
         {
             "name": "stechstudio/filament-impersonate",
@@ -13662,5 +13667,5 @@
         "ext-pcntl": "8.4",
         "ext-posix": "8.4"
     },
-    "plugin-api-version": "2.9.0"
+    "plugin-api-version": "2.11.0"
 }
