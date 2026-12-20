@@ -53,7 +53,8 @@ return [
     ],
 
     'whatsapp_gateway' => [
-        'url' => env('WAG_URL'),
+        // An empty WAG_URL= line still falls back to WagHub.
+        'url' => env('WAG_URL') ?: 'https://waghub.mekayastudio.com',
         'token' => env('WAG_TOKEN'),
         'timeout' => (float) env('WAG_TIMEOUT', 15),
         'connect_timeout' => (float) env('WAG_CONNECT_TIMEOUT', 5),
