@@ -5,8 +5,6 @@
 [![PHP](https://img.shields.io/badge/PHP-8.4-777BB4?style=for-the-badge&logo=php&logoColor=white)](https://php.net)
 [![Filament](https://img.shields.io/badge/Filament-v5.x-F59E0B?style=for-the-badge&logo=filament&logoColor=white)](https://filamentphp.com)
 [![Horizon](https://img.shields.io/badge/Laravel-Horizon-8B5CF6?style=for-the-badge&logo=laravel&logoColor=white)](https://laravel.com/docs/horizon)
-[![Octane](https://img.shields.io/badge/Laravel-Octane-E11D48?style=for-the-badge&logo=laravel&logoColor=white)](https://laravel.com/docs/octane)
-[![FrankenPHP](https://img.shields.io/badge/Server-FrankenPHP-00ADD8?style=for-the-badge)](https://frankenphp.dev)
 [![Shield](https://img.shields.io/badge/Filament-Shield-10B981?style=for-the-badge)](https://github.com/bezhanSalleh/filament-shield)
 
 ---
@@ -143,7 +141,6 @@ Repositori ini dibangun menggunakan pondasi arsitektur modern berbasis Laravel d
 | **Admin Panel Engine** | [Filament v5.x](composer.json) | Panel manajemen back-office yang reaktif dan dinamis |
 | **Panel Provider** | [`AdminPanelProvider.php`](app/Providers/Filament/AdminPanelProvider.php) | Admin interface (`/admin`) dengan navigasi terintegrasi |
 | **Role & Permission (RBAC)**| [Filament Shield](composer.json) | Otorisasi hak akses granular berbasis role dan permission |
-| **Application Server** | [Laravel Octane](config/octane.php) + FrankenPHP | High-performance server runner & worker concurrency |
 | **Asynchronous Job / Queue**| [Laravel Horizon](composer.json) | Manajemen antrean worker (sync CSA, upload Drive, komputasi DOS) |
 | **Log Monitoring** | [Opcodes Log Viewer](composer.json) | Pemantauan error log sistem langsung dari antarmuka web |
 | **User Impersonation** | [Filament Impersonate](composer.json) | Fitur pengujian dan peniruan sesi user untuk mempermudah audit operasional |
@@ -265,9 +262,8 @@ Melalui **Filament Shield**, akses fitur dibagi secara hierarkis:
    # Terminal 1: Vite asset builder / watcher
    npm run dev
 
-   # Terminal 2: High-Performance Octane Server (FrankenPHP)
-   php artisan octane:start --watch
-   # Atau server standar: php artisan serve
+   # Terminal 2: server Laravel
+   php artisan serve
 
    # Terminal 3: Laravel Horizon (Queue worker)
    php artisan horizon
