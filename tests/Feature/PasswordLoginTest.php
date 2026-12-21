@@ -44,6 +44,16 @@ class PasswordLoginTest extends TestCase
         $response->assertDontSee(route('phone-login'), false);
     }
 
+    public function test_login_page_shows_whatsapp_entry_when_only_the_token_is_set(): void
+    {
+        config(['services.whatsapp_gateway.token' => 'dummy-token']);
+
+        $response = $this->get('/admin/login');
+
+        $response->assertOk();
+        $response->assertSee(route('phone-login'), false);
+    }
+
     public function test_panel_user_signs_in_with_email_and_password(): void
     {
         $user = $this->panelUser([

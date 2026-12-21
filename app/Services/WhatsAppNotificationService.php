@@ -14,7 +14,7 @@ class WhatsAppNotificationService
 
     public function sendOtp(string $target, string $otp): void
     {
-        if (app()->environment('testing') && blank(config('services.whatsapp_gateway.url'))) {
+        if (app()->environment('testing') && blank(config('services.whatsapp_gateway.token'))) {
             return;
         }
 
@@ -25,7 +25,7 @@ class WhatsAppNotificationService
 
     public function sendAccountActivated(string $target, User $user, ?string $password = null): void
     {
-        if (app()->environment('testing') && blank(config('services.whatsapp_gateway.url'))) {
+        if (app()->environment('testing') && blank(config('services.whatsapp_gateway.token'))) {
             return;
         }
 

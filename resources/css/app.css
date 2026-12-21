@@ -16,6 +16,16 @@
     fill: #25d366;
 }
 
+/* Logo WMS berbentuk tulisan lebar. Letak dan tingginya mengikuti tema, aturan ini hanya menjaga rasio gambarnya. */
+.mky-si img[src$='/images/logo.svg'],
+.mky-sidebar-mobile-panel img[src$='/images/logo.svg'] {
+    width: auto;
+}
+
+.mky-si-collapsed img[src$='/images/logo.svg'] {
+    width: 1.5rem;
+}
+
 /* Pastikan area konten tabel Filament & Mekaya memanfaatkan 100% lebar layar */
 .fi-main,
 .fi-main.mky-main,

@@ -14,7 +14,7 @@ class GoogleSheetWebhookService
 
     public function __construct(?string $webhookUrl = null)
     {
-        $this->webhookUrl = $webhookUrl ?? (string) config('services.google_sheets.webhook_url', env('GOOGLE_SHEET_WEBHOOK_URL', ''));
+        $this->webhookUrl = $webhookUrl ?? (string) config('services.google_sheets.webhook_url', '');
     }
 
     /**
@@ -40,7 +40,7 @@ class GoogleSheetWebhookService
      */
     public function getSpreadsheetId(): string
     {
-        return (string) config('services.google_sheets.spreadsheet_id', env('GOOGLE_SPREADSHEET_ID', ''));
+        return (string) config('services.google_sheets.spreadsheet_id', '');
     }
 
     /**
