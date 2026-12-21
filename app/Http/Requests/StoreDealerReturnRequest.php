@@ -87,6 +87,7 @@ class StoreDealerReturnRequest extends FormRequest
             ];
         }
 
+        $earliestPurchaseDate = $claim ? null : $this->category()?->earliestPurchaseDate();
         $fields = $this->formFields();
         foreach ($fields as $key => $field) {
             $file = in_array($field['type'], ['photo', 'video'], true);
@@ -99,7 +100,11 @@ class StoreDealerReturnRequest extends FormRequest
                 'product' => ['string', 'max:150'],
                 'complaint' => ['string', 'max:3000'],
                 'imei' => ['string', 'digits:15', Rule::unique('dealer_returns', 'active_imei')],
-                'purchased_at' => ['date_format:Y-m-d', 'before_or_equal:today', 'after_or_equal:'.today()->subDays(DealerReturn::MAX_DAYS)->toDateString()],
+                'purchased_at' => [
+                    'date_format:Y-m-d',
+                    'before_or_equal:today',
+                    ...($earliestPurchaseDate ? ['after_or_equal:'.$earliestPurchaseDate] : []),
+                ],
                 'sold_at' => ['date_format:Y-m-d', 'before_or_equal:today', Rule::when(isset($fields['purchased_at']) && $this->filled('purchased_at'), 'after_or_equal:purchased_at')],
                 default => match ($field['type']) {
                     'photo' => ['file', 'mimetypes:image/jpeg,image/png', 'max:5120'],

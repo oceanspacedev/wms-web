@@ -16,7 +16,12 @@ class DealerReturnCategorySeeder extends Seeder
             DealerReturnCategory::firstOrCreate(['code' => $code], [
                 ...($hasName ? ['name' => $name, 'description' => DealerReturn::CATEGORY_DESCRIPTIONS[$code]] : []),
                 'modes' => DealerReturnCategory::defaultModes($code),
-                'extras' => [],
+                'extras' => $code === 'FRESH' ? [
+                    ['label' => 'Alasan retur', 'type' => 'text', 'mode' => 'required'],
+                    ['label' => 'Dus tampak depan', 'type' => 'photo', 'mode' => 'required'],
+                    ['label' => 'Dus tampak belakang', 'type' => 'photo', 'mode' => 'required'],
+                    ['label' => 'Segel pabrik utuh', 'type' => 'photo', 'mode' => 'required'],
+                ] : [],
             ]);
         }
     }

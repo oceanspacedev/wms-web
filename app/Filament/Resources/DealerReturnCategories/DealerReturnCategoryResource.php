@@ -60,9 +60,11 @@ class DealerReturnCategoryResource extends Resource
                 TextInput::make('name')->label('Nama')->required()->maxLength(100)->columnSpan(['sm' => 2]),
                 Textarea::make('description')->label('Penjelasan untuk dealer')->maxLength(500)->rows(2)->columnSpanFull(),
                 Toggle::make('is_active')->label('Aktif di formulir dealer')->default(true)->columnSpanFull(),
+                Toggle::make('allows_service')->label('Izinkan arahan ke Service Center')->default(false)->columnSpanFull()
+                    ->helperText('Berlaku saat verifikasi, termasuk pengajuan yang masih menunggu keputusan. Setiap subkategori punya pengaturan sendiri.'),
             ]),
             Section::make('Pembelian dan unit')
-                ->description('Kontak dealer selalu wajib. Tanpa tanggal pembelian, batas '.DealerReturn::MAX_DAYS.' hari tidak bisa diperiksa. Tanpa IMEI, pengajuan ganda tidak bisa dideteksi.')
+                ->description('Kontak dealer selalu wajib. Batas pembelian '.DealerReturn::MAX_DAYS.' hari berlaku jika tanggal diisi, kecuali untuk Retur Fresh. Tanpa IMEI, pengajuan ganda tidak bisa dideteksi.')
                 ->columns(['sm' => 2, 'lg' => 3])
                 ->schema(self::modeInputs(DealerReturnCategory::UNIT_FIELDS)),
             Section::make('Foto dan video bukti')
@@ -124,7 +126,7 @@ class DealerReturnCategoryResource extends Resource
                     ->modalDescription('Kolom awal disalin dari kategori induk dan bisa diubah di sini. Dealer wajib memilih subkategori jika ada yang aktif.')
                     ->modalWidth(Width::FourExtraLarge)->stickyModalFooter()
                     ->schema(self::categoryFields())
-                    ->fillForm(fn (DealerReturnCategory $record): array => $record->only('modes', 'extras') + ['is_active' => true])
+                    ->fillForm(fn (DealerReturnCategory $record): array => $record->only('modes', 'extras', 'allows_service') + ['is_active' => true])
                     ->modalSubmitActionLabel('Simpan subkategori')
                     ->action(function (DealerReturnCategory $record, array $data): void {
                         Gate::authorize('create', DealerReturnCategory::class);
@@ -132,11 +134,11 @@ class DealerReturnCategoryResource extends Resource
                         DealerReturnCategory::create(['parent_id' => $record->id] + $data);
                     })
                     ->successNotificationTitle('Subkategori ditambahkan'),
-                EditAction::make()->label('Atur kolom')
-                    ->modalHeading(fn (DealerReturnCategory $record): string => 'Atur kolom retur '.$record->code)
+                EditAction::make()->label('Atur kolom dan servis')
+                    ->modalHeading(fn (DealerReturnCategory $record): string => 'Pengaturan retur '.$record->code)
                     ->modalDescription(fn (DealerReturnCategory $record): string => $record->active_children_count
                         ? 'Dealer mengikuti syarat subkategori aktif. Pengaturan kolom ini akan disalin saat menambah subkategori baru.'
-                        : 'Perubahan berlaku untuk pengajuan baru. Kolom yang disembunyikan tidak akan diminta dari dealer.')
+                        : 'Pengaturan kolom berlaku untuk pengajuan baru. Kolom yang disembunyikan tidak akan diminta dari dealer.')
                     ->modalWidth(Width::FourExtraLarge)->stickyModalFooter()
                     ->modalSubmitActionLabel('Simpan pengaturan')
                     ->successNotificationTitle('Pengaturan retur disimpan'),

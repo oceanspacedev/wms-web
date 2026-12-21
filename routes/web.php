@@ -26,6 +26,7 @@ Route::prefix('retur')->name('returns.')->controller(DealerReturnController::cla
     Route::post('cek/keluar', 'logoutTrack')->name('track.logout');
     Route::get('form/{depo?}', fn () => to_route('returns.create'));
     Route::get('status/{claim:token}', 'status')->whereUuid('claim')->name('status');
+    Route::get('status/{claim:token}/foto-pemeriksaan', 'inspectionPhoto')->whereUuid('claim')->name('inspection-photo');
     Route::post('status/{claim:token}', 'revise')->whereUuid('claim')->middleware('throttle:10,1')->name('revise');
     Route::get('bukti/{claim}/{key}', 'evidence')->name('evidence');
 });

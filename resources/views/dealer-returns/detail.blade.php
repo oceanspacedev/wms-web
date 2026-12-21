@@ -5,16 +5,28 @@
     <div class="flex flex-wrap items-center justify-between gap-3 pb-4">
         <p @class([
             'flex items-center gap-2 font-semibold',
-            'text-emerald-700 dark:text-emerald-400' => $decision === 'approved',
+            'text-emerald-700 dark:text-emerald-400' => $decision === 'completed',
             'text-red-700 dark:text-red-400' => $decision === 'rejected',
-            'text-amber-800 dark:text-amber-400' => $decision === 'pending',
+            'text-blue-700 dark:text-blue-400' => in_array($decision, ['service', 'approved'], true),
+            'text-amber-800 dark:text-amber-400' => in_array($decision, ['pending', 'awaiting_inspection'], true),
         ])>
             <span aria-hidden="true" class="size-2 rounded-full bg-current"></span>
-            {{ DealerReturn::REVIEW_LABELS[$decision] }}
+            {{ $claim->adminStatusLabel() }}
         </p>
         <a href="{{ route('returns.status', $claim->token) }}" target="_blank" rel="noopener"
            class="font-medium text-blue-700 hover:underline dark:text-blue-400">Lihat status dealer</a>
     </div>
+
+    @if ($claim->service_center)
+        <section>
+            <h3>Service Center tujuan</h3>
+            <div>
+                <p class="font-medium">{{ $claim->service_center['name'] }}</p>
+                <p class="mt-1 whitespace-pre-line">{{ $claim->service_center['address'] }}</p>
+                <p class="mt-1">WhatsApp +{{ $claim->service_center['whatsapp'] }}</p>
+            </div>
+        </section>
+    @endif
 
     @if ($claim->inbound_tracking_number || $claim->resolution)
         <section>
@@ -36,16 +48,6 @@
                     <div>
                         <dt>Resi ke dealer</dt>
                         <dd>{{ $claim->outbound_carrier }} · {{ $claim->outbound_tracking_number }}</dd>
-                    </div>
-                @endif
-                @if ($claim->handed_over_on)
-                    <div>
-                        <dt>Serah terima</dt>
-                        <dd>{{ $claim->handover_recipient }} · {{ $claim->handed_over_on->format('d/m/Y') }}</dd>
-                    </div>
-                    <div>
-                        <dt>Referensi serah terima</dt>
-                        <dd>{{ $claim->handover_reference }}</dd>
                     </div>
                 @endif
             </dl>
@@ -134,7 +136,11 @@
                         <span class="text-xs text-gray-500 tabular-nums dark:text-gray-400">{{ $event['at'] }}</span>
                     </div>
                     @if (filled($event['note']))
-                        <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ $event['status'] === 'rejected' ? 'Alasan penolakan' : 'Catatan' }}</p>
+                        <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ match ($event['status']) {
+                            'rejected' => 'Alasan penolakan',
+                            'awaiting_handover', 'completed' => $claim->resolution === 'unchanged' ? 'Alasan pengembalian' : 'Catatan',
+                            default => 'Catatan',
+                        } }}</p>
                         <p class="mt-1 whitespace-pre-line">{{ $event['note'] }}</p>
                     @endif
                 </li>

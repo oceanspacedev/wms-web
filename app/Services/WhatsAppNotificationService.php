@@ -31,7 +31,7 @@ class WhatsAppNotificationService
 
     public function sendDealerReturnSubmitted(string $target, DealerReturn $claim): void
     {
-        if (app()->environment('testing') && blank(config('services.whatsapp_gateway.token'))) {
+        if (app()->environment('testing') && blank(config('services.whatsapp_gateway.url'))) {
             return;
         }
 
@@ -42,7 +42,7 @@ class WhatsAppNotificationService
 
     public function sendDealerReturnReviewed(string $target, DealerReturn $claim, string $status, ?string $note = null): void
     {
-        if (app()->environment('testing') && blank(config('services.whatsapp_gateway.token'))) {
+        if (app()->environment('testing') && blank(config('services.whatsapp_gateway.url'))) {
             return;
         }
 

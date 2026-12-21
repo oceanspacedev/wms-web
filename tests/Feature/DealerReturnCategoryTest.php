@@ -108,6 +108,47 @@ class DealerReturnCategoryTest extends TestCase
         $this->get(route('returns.create'))->assertOk()->assertSee('Belum ada kategori retur aktif.')->assertDontSee('Kirim pengajuan');
     }
 
+    public function test_fresh_returns_require_an_invoice_reason_and_sealed_box_photos_but_allow_old_stock(): void
+    {
+        $category = DealerReturnCategory::where('code', 'FRESH')->sole();
+        $fields = $category->formFields();
+        $keys = array_column($fields, 'label');
+        $this->assertEqualsCanonicalizing([
+            'Nomor faktur', 'Tanggal pembelian', 'Merek', 'Tipe, warna, dan kapasitas', 'IMEI utama',
+            'Faktur pembelian', 'Label IMEI dus', 'Alasan retur', 'Dus tampak depan', 'Dus tampak belakang', 'Segel pabrik utuh',
+        ], $keys);
+        $this->get(route('returns.create'))->assertOk()
+            ->assertSee('FRESH · Retur Fresh')
+            ->assertSee('value="FRESH" data-earliest-purchase=""', false)
+            ->assertSee('value="DOA" data-earliest-purchase="'.today()->subDays(45)->toDateString().'"', false);
+
+        $contact = ['category' => 'FRESH'] + $this->contact;
+        $this->post(route('returns.store'), $contact)->assertSessionHasErrors(array_keys($fields))
+            ->assertSessionDoesntHaveErrors(['complaint', 'damage', 'unboxing', 'issue', 'sold_at', 'sale', 'front', 'back', 'accessories']);
+        $this->post(route('returns.store'), $contact + ['purchased_at' => today()->addDay()->toDateString()])
+            ->assertSessionHasErrors('purchased_at');
+
+        $data = $contact + [
+            'invoice' => 'INV-FRESH', 'brand' => 'Samsung', 'product' => 'Galaxy A36', 'imei' => '123456789012345',
+            'purchased_at' => today()->subDays(120)->toDateString(),
+        ];
+        foreach ($fields as $key => $field) {
+            if ($field['type'] === 'photo') {
+                $data[$key] = UploadedFile::fake()->create($key.'.jpg', 10, 'image/jpeg');
+            } elseif ($field['label'] === 'Alasan retur') {
+                $data[$key] = 'Stok belum terjual';
+            }
+        }
+        $this->post(route('returns.store'), $data)->assertSessionHasNoErrors();
+        $claim = DealerReturn::sole();
+        $this->assertSame('FRESH', $claim->category);
+        $this->assertSame('pending', $claim->status);
+        $this->assertSame(['Stok belum terjual'], array_values($claim->additional_data));
+        $this->assertCount(5, $claim->evidence);
+        $this->assertNull($claim->complaint);
+        $this->get(route('returns.status', $claim->token))->assertOk()->assertSee('Retur Fresh');
+    }
+
     public function test_a_hidden_purchase_date_does_not_block_a_required_sale_date(): void
     {
         $this->doa->update(['modes' => ['sold_at' => 'required'] + array_fill_keys(array_keys($this->doa->modes), 'hidden')]);
@@ -147,14 +188,14 @@ class DealerReturnCategoryTest extends TestCase
 
         $modes = ['front' => 'required', 'sale' => 'required', 'imei' => 'optional'] + array_fill_keys(array_keys($this->doa->modes), 'hidden');
         Livewire::test(ManageDealerReturnCategories::class)
-            ->assertSee(['FISIK', 'DOA', 'DAP', 'Atur kolom'])
+            ->assertSee(['FISIK', 'DOA', 'DAP', 'Retur Fresh', 'Atur kolom'])
             ->callAction(TestAction::make('edit')->table($this->doa), data: [
                 'modes' => $modes,
                 'extras' => [['label' => 'Nama sales', 'type' => 'text', 'mode' => 'optional']],
             ])->assertHasNoActionErrors();
 
         $this->seed(DealerReturnCategorySeeder::class);
-        $this->assertDatabaseCount('dealer_return_categories', 3);
+        $this->assertDatabaseCount('dealer_return_categories', 4);
         $this->get(route('returns.create'))->assertOk()->assertSee('Nama sales')
             ->assertViewHas('configurations', fn (array $forms): bool => count($forms['DOA']) === 4
                 && $forms['FISIK']['damage']['mode'] === 'required'

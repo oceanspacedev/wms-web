@@ -214,9 +214,22 @@ class DealerReturnController extends Controller
         return to_route('returns.status', $claim->token);
     }
 
+    public function inspectionPhoto(DealerReturn $claim): BinaryFileResponse
+    {
+        abort_unless($claim->resolution === 'unchanged' && in_array($claim->status, ['awaiting_handover', 'completed'], true), 404);
+
+        return $this->evidenceFile($claim, 'inspection');
+    }
+
     public function evidence(DealerReturn $claim, string $key): BinaryFileResponse
     {
         Gate::authorize('view', $claim);
+
+        return $this->evidenceFile($claim, $key);
+    }
+
+    private function evidenceFile(DealerReturn $claim, string $key): BinaryFileResponse
+    {
         abort_unless(isset($claim->evidence[$key]), 404);
 
         return response()->file(Storage::disk('local')->path($claim->evidence[$key]), [

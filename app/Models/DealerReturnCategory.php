@@ -28,17 +28,23 @@ class DealerReturnCategory extends Model
         'complaint' => 'Kronologi kendala',
     ];
 
-    protected $fillable = ['code', 'name', 'description', 'is_active', 'parent_id', 'modes', 'extras'];
+    protected $fillable = ['code', 'name', 'description', 'is_active', 'allows_service', 'parent_id', 'modes', 'extras'];
 
     protected function casts(): array
     {
-        return ['is_active' => 'boolean', 'modes' => 'array', 'extras' => 'array'];
+        return ['is_active' => 'boolean', 'allows_service' => 'boolean', 'modes' => 'array', 'extras' => 'array'];
     }
 
     /** @return array<string, string> */
     public static function defaultModes(string $code): array
     {
         $modes = array_fill_keys(array_keys(self::UNIT_FIELDS + DealerReturn::PHOTOS + DealerReturn::VIDEOS), 'required');
+        if ($code === 'FRESH') {
+            $required = ['invoice', 'purchased_at', 'brand', 'product', 'imei', 'receipt', 'label'];
+
+            return array_fill_keys($required, 'required') + array_fill_keys(array_keys($modes), 'hidden');
+        }
+
         $modes['sold_at'] = $code === 'DAP' ? 'required' : 'hidden';
         foreach (DealerReturn::CONDITIONAL as $key => $categories) {
             if (! in_array($code, $categories, true)) {
@@ -70,6 +76,11 @@ class DealerReturnCategory extends Model
         }
 
         return array_filter($fields, fn (array $field): bool => $field['mode'] !== 'hidden');
+    }
+
+    public function earliestPurchaseDate(): ?string
+    {
+        return $this->code === 'FRESH' ? null : today()->subDays(DealerReturn::MAX_DAYS)->toDateString();
     }
 
     public function parent(): BelongsTo

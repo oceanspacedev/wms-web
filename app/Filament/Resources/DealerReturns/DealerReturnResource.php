@@ -5,9 +5,12 @@ namespace App\Filament\Resources\DealerReturns;
 use App\Filament\Resources\DealerReturns\Pages\ManageDealerReturns;
 use App\Models\DealerReturn;
 use App\Models\DealerReturnCategory;
+use App\Models\ServiceCenter;
 use App\Services\DealerReturnService;
 use BackedEnum;
 use Filament\Actions\Action;
+use Filament\Forms\Components\FileUpload;
+use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\ToggleButtons;
 use Filament\Resources\Resource;
@@ -19,6 +22,8 @@ use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 class DealerReturnResource extends Resource
@@ -54,20 +59,24 @@ class DealerReturnResource extends Resource
                     ->description(fn (DealerReturn $record): ?string => $record->subcategory),
                 TextColumn::make('purchased_at')->label('Dibeli')->date('d M Y')->sortable()
                     ->description(fn (DealerReturn $record): ?string => $record->purchased_at ? $record->purchased_at->diffInDays($record->created_at->startOfDay()).' hari saat diajukan' : null),
-                TextColumn::make('status')->label('Keputusan')->badge()
-                    ->state(fn (DealerReturn $record): string => $record->reviewStatus())
-                    ->formatStateUsing(fn (string $state): string => DealerReturn::REVIEW_LABELS[$state])
+                TextColumn::make('status')->label('Riwayat')->badge()
+                    ->description(fn (DealerReturn $record): ?string => DealerReturn::RESOLUTIONS[$record->resolution] ?? null)
+                    ->formatStateUsing(fn (DealerReturn $record): string => $record->adminStatusLabel())
                     ->color(fn (string $state): string => match ($state) {
-                        'approved' => 'success',
+                        'completed' => 'success',
+                        'approved', 'service' => 'info',
                         'rejected' => 'danger',
                         default => 'warning',
                     }),
+                TextColumn::make('eligibility')->label('Status')->badge()->placeholder('—')
+                    ->state(fn (DealerReturn $record): ?string => $record->eligibility())
+                    ->formatStateUsing(fn (string $state): string => DealerReturn::ELIGIBILITY_LABELS[$state])
+                    ->color(fn (string $state): string => $state === 'eligible' ? 'success' : 'danger'),
             ])
             ->filters([
-                SelectFilter::make('status')->label('Keputusan')->options(DealerReturn::REVIEW_LABELS)
-                    ->query(function (Builder $query, array $data): Builder {
-                        return $query->forReviewStatus($data['value'] ?? '');
-                    }),
+                SelectFilter::make('status')->label('Riwayat')->options(collect(DealerReturn::REVIEW_LABELS)->except('awaiting_handover')->all()),
+                SelectFilter::make('eligibility')->label('Status')->options(DealerReturn::ELIGIBILITY_LABELS)
+                    ->query(fn (Builder $query, array $data): Builder => $query->forEligibility($data['value'] ?? null)),
                 SelectFilter::make('category')->label('Kategori')->options(fn (): array => DealerReturnCategory::whereNull('parent_id')->pluck('name', 'code')->all()),
                 SelectFilter::make('subcategory')->label('Subkategori')
                     ->options(fn (): array => DealerReturnCategory::whereNotNull('parent_id')->pluck('name', 'code')->all())
@@ -75,32 +84,63 @@ class DealerReturnResource extends Resource
             ])
             ->recordActions([
                 self::returnAction('detail', 'Detail')->authorize('view')
-                    ->visible(fn (DealerReturn $record): bool => ! auth()->user()->can('update', $record))
+                    ->visible(fn (DealerReturn $record): bool => ! auth()->user()->canAny(['update', 'receive', 'inspect'], $record))
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Tutup'),
                 self::decisionAction(),
+                self::returnAction('receive', 'Terima barang')->authorize('receive')
+                    ->modalDescription('Konfirmasi setelah unit tiba di depo. Dealer akan diberi tahu bahwa unit menunggu pemeriksaan fisik.')
+                    ->modalSubmitActionLabel('Ya, barang sudah diterima')
+                    ->action(fn (DealerReturn $record, DealerReturnService $service) => $service->receive($record, auth()->user()))
+                    ->successNotificationTitle('Barang diterima. Silakan periksa kondisi unit.'),
+                self::inspectionAction(),
             ]);
     }
 
     private static function decisionAction(): Action
     {
-        return self::returnAction('review', 'Verifikasi')->authorize('update')
-            ->beforeFormFilled(fn (ManageDealerReturns $livewire) => $livewire->cancelDecisionConfirmation())
+        return self::withConfirmation(self::returnAction('review', 'Verifikasi')->authorize('update'))
             ->schema([
                 ToggleButtons::make('status')
-                    ->label('Apakah unit layak diretur?')
-                    ->options(['approved' => 'Layak retur · Kirim unit', 'rejected' => 'Tidak layak retur · Jangan kirim'])
-                    ->colors(['approved' => 'success', 'rejected' => 'danger'])
+                    ->label('Keputusan verifikasi')
+                    ->options(fn (DealerReturn $record): array => [
+                        'approved' => 'Setujui pengiriman ke depo',
+                        ...($record->allowsService() ? ['service' => 'Arahkan ke Service Center'] : []),
+                        'rejected' => 'Tidak layak retur · Jangan kirim',
+                    ])
+                    ->colors(['approved' => 'success', 'service' => 'info', 'rejected' => 'danger'])
                     ->inline()
                     ->disabled(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
                     ->dehydrated()
                     ->required()
                     ->live(),
+                Select::make('service_center_id')
+                    ->label('Service Center tujuan')->placeholder('Pilih Service Center')
+                    ->visible(fn (Get $get): bool => $get('status') === 'service')
+                    ->options(fn (): array => ServiceCenter::active()->orderBy('name')->pluck('name', 'id')->all())
+                    ->searchable()->live()->required()->rule('integer')
+                    ->validationMessages(['required' => 'Pilih Service Center tujuan.', 'in' => 'Pilih Service Center yang aktif.'])
+                    ->disabled(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
+                    ->dehydrated()
+                    ->helperText(function (Get $get): string {
+                        $id = $get('service_center_id');
+                        if (filled($id) && is_numeric($id)) {
+                            $center = ServiceCenter::active()->find($id);
+
+                            return $center ? "{$center->address} · WhatsApp +{$center->whatsapp}" : 'Tujuan tidak aktif. Pilih Service Center lain.';
+                        }
+
+                        return ServiceCenter::active()->exists()
+                            ? 'Dealer akan menerima alamat dan nomor WhatsApp tujuan. Unit tidak dikirim ke depo.'
+                            : 'Belum ada tujuan aktif. Tambahkan atau aktifkan Service Center di Master Data → Master Service Center.';
+                    }),
                 Textarea::make('note')
                     ->label(fn (Get $get): string => $get('status') === 'rejected' ? 'Alasan penolakan' : 'Catatan untuk dealer')
-                    ->placeholder(fn (Get $get): string => $get('status') === 'rejected'
-                        ? 'Jelaskan alasan unit tidak layak diretur'
-                        : 'Tuliskan alamat tujuan atau petunjuk pengiriman')
+                    ->placeholder(fn (Get $get): string => match ($get('status')) {
+                        'rejected' => 'Jelaskan alasan unit tidak layak diretur',
+                        'service' => 'Contoh: Bawa nota pembelian dan kartu garansi saat datang ke Service Center.',
+                        default => 'Tuliskan alamat tujuan atau petunjuk pengiriman',
+                    })
                     ->visible(fn (Get $get): bool => filled($get('status')))
                     ->required()
                     ->validationMessages(['required' => ':attribute wajib diisi.'])
@@ -110,6 +150,73 @@ class DealerReturnResource extends Resource
             ])
             ->modalSubmitActionLabel('Simpan keputusan')
             ->modalCancelActionLabel('Batal')
+            ->action(function (Action $action, ManageDealerReturns $livewire, DealerReturn $record, array $data, array $arguments, DealerReturnService $service): void {
+                $center = $data['status'] === 'service' ? ServiceCenter::active()->find($data['service_center_id']) : null;
+                if ($data['status'] === 'service' && ! $center) {
+                    throw ValidationException::withMessages(['service_center_id' => 'Pilih Service Center yang aktif.']);
+                }
+
+                $decision = ['id' => $record->id, 'choice' => $data['status'], 'note' => $data['note'], 'center' => $center?->contact()];
+                self::confirmDecision($action, $livewire, $arguments, $decision);
+
+                $service->review($record, $data['status'], $data['note'], auth()->user(), $center);
+                $livewire->pendingDecision = null;
+            });
+    }
+
+    private static function inspectionAction(): Action
+    {
+        return self::withConfirmation(self::returnAction('inspect', 'Hasil pemeriksaan')->authorize('inspect'))
+            ->modalDescription('Bandingkan kondisi fisik unit dengan bukti dari dealer, lalu pilih hasil pemeriksaan.')
+            ->schema([
+                ToggleButtons::make('resolution')->label('Hasil pemeriksaan fisik')
+                    ->options(DealerReturn::INSPECTION_RESULTS)
+                    ->colors(['replacement' => 'success', 'unchanged' => 'danger'])
+                    ->inline()->live()->required()
+                    ->disabled(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
+                    ->dehydrated(),
+                Textarea::make('reason')->label('Alasan pengembalian untuk dealer')
+                    ->placeholder('Jelaskan kondisi unit yang berbeda dari pengajuan.')
+                    ->visible(fn (Get $get): bool => $get('resolution') === 'unchanged')
+                    ->readOnly(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
+                    ->rows(2)->maxLength(1000)->required(),
+                FileUpload::make('photo')->label('Foto hasil pemeriksaan')
+                    ->helperText('JPG atau PNG, maksimal 5 MB. Dealer bisa melihat foto ini di halaman status.')
+                    ->visible(fn (Get $get): bool => $get('resolution') === 'unchanged')
+                    ->disk('local')->visibility('private')->storeFiles(false)
+                    ->image()->acceptedFileTypes(['image/jpeg', 'image/png'])->maxSize(5120)->required()
+                    ->disabled(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
+                    ->dehydrated(),
+            ])
+            ->modalSubmitActionLabel('Simpan hasil')
+            ->action(function (Action $action, ManageDealerReturns $livewire, DealerReturn $record, array $data, array $arguments, DealerReturnService $service): void {
+                $photo = $data['resolution'] === 'unchanged' ? ($data['photo'] ?? null) : null;
+                if ($data['resolution'] === 'unchanged' && ! ($photo instanceof UploadedFile)) {
+                    throw ValidationException::withMessages(['photo' => 'Unggah foto hasil pemeriksaan.']);
+                }
+
+                self::confirmDecision($action, $livewire, $arguments, [
+                    'id' => $record->id, 'choice' => $data['resolution'], 'note' => $data['reason'] ?? null,
+                    'photo' => $photo?->getFilename(),
+                ]);
+
+                $service->inspect($record, auth()->user(), $data['resolution'], $data['reason'] ?? null, $photo);
+                $livewire->pendingDecision = null;
+            })
+            ->successNotificationTitle('Hasil pemeriksaan disimpan. Retur selesai.');
+    }
+
+    private static function confirmDecision(Action $action, ManageDealerReturns $livewire, array $arguments, array $decision): void
+    {
+        if (($arguments['confirmed'] ?? false) !== true || $livewire->pendingDecision !== $decision) {
+            $livewire->pendingDecision = $decision;
+            $action->halt();
+        }
+    }
+
+    private static function withConfirmation(Action $action): Action
+    {
+        return $action->beforeFormFilled(fn (ManageDealerReturns $livewire) => $livewire->cancelDecisionConfirmation())
             ->modalFooterActions(function (Action $action, ManageDealerReturns $livewire, DealerReturn $record): array {
                 if (! $livewire->pendingDecision) {
                     return [$action->getModalSubmitAction(), $action->getModalCancelAction()];
@@ -119,18 +226,9 @@ class DealerReturnResource extends Resource
                     Action::make('confirmation')->view('dealer-returns.confirm-decision', [
                         'claim' => $record,
                         'choice' => $livewire->pendingDecision['choice'],
+                        'center' => $livewire->pendingDecision['center'] ?? null,
                     ]),
                 ];
-            })
-            ->action(function (Action $action, ManageDealerReturns $livewire, DealerReturn $record, array $data, array $arguments, DealerReturnService $service): void {
-                $decision = ['id' => $record->id, 'choice' => $data['status'], 'note' => $data['note']];
-                if (($arguments['confirmed'] ?? false) !== true || $livewire->pendingDecision !== $decision) {
-                    $livewire->pendingDecision = $decision;
-                    $action->halt();
-                }
-
-                $service->review($record, $data['status'], $data['note'], auth()->user());
-                $livewire->pendingDecision = null;
             });
     }
 
@@ -138,7 +236,8 @@ class DealerReturnResource extends Resource
     {
         return Action::make($name)
             ->label($label)
-            ->modalHeading(fn (DealerReturn $record): string => "{$label} retur · {$record->number()}")
+            ->modalCancelActionLabel('Batal')
+            ->modalHeading(fn (DealerReturn $record): string => ($name === 'review' || $name === 'detail' ? $label.' retur' : $label).' · '.$record->number())
             ->modalWidth(Width::FiveExtraLarge)
             ->stickyModalHeader()
             ->stickyModalFooter()

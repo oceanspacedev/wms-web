@@ -1,7 +1,10 @@
 @php
-    [$question, $message, $button] = match ($choice) {
-        'approved' => ['Setujui retur', 'akan diminta mengirim unit.', 'Ya, setujui retur'],
-        'rejected' => ['Tolak retur', 'akan diminta untuk tidak mengirim unit.', 'Ya, tolak retur'],
+    [$question, $message, $button, $color] = match ($choice) {
+        'approved' => ['Setujui pengiriman', 'akan diminta mengirim unit untuk pemeriksaan fisik. Penggantian diputuskan setelah pemeriksaan.', 'Ya, setujui pengiriman', 'success'],
+        'replacement' => ['Ganti unit untuk', 'akan menerima unit baru.', 'Ya, ganti unit', 'success'],
+        'unchanged' => ['Kembalikan unit tanpa penggantian untuk retur', 'akan menerima unit semula. Alasan dan foto pemeriksaan akan tampil di halaman status.', 'Ya, kembalikan unit', 'danger'],
+        'service' => ['Konfirmasi arahan servis untuk', 'akan diarahkan ke '.$center['name'].' dan diminta tidak mengirim unit ke depo.', 'Ya, arahkan ke servis', 'info'],
+        'rejected' => ['Tolak retur', 'akan diminta untuk tidak mengirim unit.', 'Ya, tolak retur', 'danger'],
     };
 @endphp
 <div wire:key="confirm-return-{{ $claim->id }}" class="flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -15,7 +18,7 @@
         </div>
     </div>
     <div class="flex shrink-0 flex-wrap justify-end gap-3">
-        <x-filament::button type="button" :color="$choice === 'approved' ? 'success' : 'danger'" wire:click="callMountedAction({ confirmed: true })">
+        <x-filament::button type="button" :color="$color" wire:click="callMountedAction({ confirmed: true })">
             {{ $button }}
         </x-filament::button>
         <x-filament::button type="button" color="gray" wire:click="cancelDecisionConfirmation">

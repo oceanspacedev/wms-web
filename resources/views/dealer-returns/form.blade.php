@@ -57,15 +57,15 @@
             <section class="return-section">
                 <div>
                     <h2>Pembelian dan unit</h2>
-                    <p>Pilih kategori sesuai kendala unit. Kolom bertanda <span class="text-red-600">*</span> wajib diisi.</p>
+                    <p>Pilih kategori sesuai alasan retur. Kolom bertanda <span class="text-red-600">*</span> wajib diisi.</p>
                 </div>
                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5">
                     <fieldset class="w-full min-w-0 sm:col-span-2">
                         <legend class="font-medium text-slate-700">Kategori retur <span class="text-red-600" aria-hidden="true">*</span></legend>
-                        <div class="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        <div class="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                             @foreach ($categories as $key => $category)
                                 <label class="flex w-full min-w-0 cursor-pointer items-start gap-3 rounded-md border border-slate-300 bg-white p-3 transition hover:border-amber-400 has-[:checked]:border-amber-500 has-[:checked]:bg-amber-50/70 has-[:checked]:ring-1 has-[:checked]:ring-amber-500">
-                                    <input type="radio" name="category" value="{{ $key }}" required @checked(old('category') === $key)
+                                    <input type="radio" name="category" value="{{ $key }}" data-earliest-purchase="{{ $category->earliestPurchaseDate() }}" required @checked(old('category') === $key)
                                            class="mt-0.5 size-4 shrink-0 accent-amber-500">
                                     <span class="min-w-0 wrap-anywhere">
                                         <span class="block text-sm font-semibold text-slate-900">{{ $category->label() }}</span>
@@ -95,7 +95,6 @@
                             <input disabled name="{{ $field }}" value="{{ $oldValue($field) }}"
                                 @if ($definition['type'] === 'date') type="date"
                                     @if (in_array($field, ['purchased_at', 'sold_at'], true)) max="{{ today()->toDateString() }}" @endif
-                                    @if ($field === 'purchased_at') min="{{ today()->subDays(DealerReturn::MAX_DAYS)->toDateString() }}" @endif
                                 @elseif ($field === 'invoice') placeholder="Nomor pada faktur" maxlength="100"
                                 @elseif ($field === 'brand') placeholder="Contoh Xiaomi" maxlength="100"
                                 @elseif ($field === 'imei') inputmode="numeric" pattern="[0-9]{15}" maxlength="15" placeholder="15 digit"
@@ -120,8 +119,8 @@
         @endif
         <section class="return-section" id="proof-section" hidden>
             <div>
-                <h2>Foto dan video bukti</h2>
-                <p>Foto JPG atau PNG maksimal 5 MB per foto. Video MP4 atau MOV. Total maksimal 99 MB.</p>
+                <h2 id="proof-title">Bukti retur</h2>
+                <p><span id="photo-hint">Foto JPG atau PNG maksimal 5 MB per foto.</span> <span id="video-hint">Video MP4 atau MOV.</span> Total maksimal 99 MB.</p>
                 @if ($claim)
                     <p>Pilih hanya berkas pengganti. Bukti lainnya tetap tersimpan.</p>
                 @else
@@ -172,10 +171,6 @@
     const progress = document.querySelector('#proof-progress');
     const categoryInputs = [...form.querySelectorAll('input[name="category"]')];
 
-    function selectedCategory() {
-        return categoryInputs.find(input => input.checked)?.value ?? @js($claim?->category ?? '');
-    }
-
     function updateProgress() {
         if (!progress) return;
         const required = files.filter(input => input.required);
@@ -192,11 +187,13 @@
         if (!purchase) return;
         document.querySelector('#age').textContent = purchase.value && purchase.validity.valid
             ? Math.round((Date.parse(purchase.max) - purchase.valueAsNumber) / 86400000) + ' hari sejak pembelian'
-            : 'Maksimal {{ DealerReturn::MAX_DAYS }} hari sejak pembelian.';
+            : (purchase.min ? 'Maksimal {{ DealerReturn::MAX_DAYS }} hari sejak pembelian.' : 'Pembelian lebih dari {{ DealerReturn::MAX_DAYS }} hari diperbolehkan.');
     }
 
     function updateRequirements() {
-        const category = selectedCategory();
+        const choice = categoryInputs.find(input => input.checked);
+        const category = choice?.value ?? @js($claim?->category ?? '');
+        if (purchase) purchase.min = choice?.dataset.earliestPurchase ?? '';
         let selected = category;
         for (const group of form.querySelectorAll('[data-parent]')) {
             const select = group.querySelector('select');
@@ -220,7 +217,13 @@
                 input.dispatchEvent(new Event('change'));
             }
         }
-        document.querySelector('#proof-section').hidden = !files.some(input => !input.disabled);
+        const types = Object.values(fields).map(field => field.type);
+        const photos = types.includes('photo');
+        const videos = types.includes('video');
+        document.querySelector('#proof-section').hidden = !photos && !videos;
+        document.querySelector('#photo-hint').hidden = !photos;
+        document.querySelector('#video-hint').hidden = !videos;
+        document.querySelector('#proof-title').textContent = photos && videos ? 'Foto dan video bukti' : (photos ? 'Foto bukti' : 'Video bukti');
         updateDates();
         updateProgress();
     }

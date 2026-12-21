@@ -53,8 +53,35 @@ class WhatsAppMessageBuilder
                 ? "Silakan kirim unit ke depo *{$claim->depo_name}*."
                 : 'Silakan kirim unit ke alamat retur yang diberikan admin.';
             $lines[] = "Cantumkan nomor retur *{$claim->number()}* pada paket.";
+            $lines[] = '';
+            $lines[] = DealerReturn::APPROVAL_NOTICE;
+        } elseif ($status === 'service') {
+            $center = $claim->service_center;
+            $lines[] = '*Jangan kirim unit ke depo.*';
+            $lines[] = '';
+            $lines[] = 'Anda bisa menghubungi Service Center melalui WhatsApp atau langsung membawa unit ke alamat berikut.';
+            $lines[] = '';
+            $lines[] = "*{$center['name']}*";
+            $lines[] = $center['address'];
+            $lines[] = "WhatsApp: +{$center['whatsapp']}";
+            $lines[] = "https://wa.me/{$center['whatsapp']}";
         } elseif ($status === 'rejected') {
             $lines[] = '*Jangan kirim unit ke depo.*';
+        } elseif ($status === 'completed') {
+            $lines[] = '';
+            $lines[] = '*Hasil pemeriksaan fisik*';
+            if ($claim->resolution === 'unchanged') {
+                $lines[] = 'Setelah kami periksa, unit belum memenuhi syarat retur. Unit akan dikembalikan kepada Anda tanpa penggantian.';
+                if ($claim->inspectionReason()) {
+                    $lines[] = 'Alasan: '.$claim->inspectionReason();
+                }
+                $lines[] = 'Foto hasil pemeriksaan bisa Anda lihat di halaman status retur.';
+            } elseif ($claim->resolution === 'replacement') {
+                $lines[] = 'Unit memenuhi syarat retur dan akan diganti dengan unit baru.';
+            } elseif ($claim->resolution) {
+                $lines[] = 'Hasil retur: *'.DealerReturn::RESOLUTIONS[$claim->resolution].'*';
+            }
+            $lines[] = DealerReturn::PROGRESS[$status];
         } elseif (isset(DealerReturn::PROGRESS[$status])) {
             if ($claim->resolution) {
                 $lines[] = 'Hasil retur: *'.DealerReturn::RESOLUTIONS[$claim->resolution].'*';
@@ -64,12 +91,10 @@ class WhatsAppMessageBuilder
                 $lines[] = "Resi ke depo: {$claim->inbound_carrier} · {$claim->inbound_tracking_number}";
             } elseif ($status === 'returning') {
                 $lines[] = "Resi ke dealer: {$claim->outbound_carrier} · {$claim->outbound_tracking_number}";
-            } elseif ($status === 'completed') {
-                $lines[] = 'Tanggal serah terima: '.$claim->handed_over_on->format('d/m/Y');
             }
         }
 
-        if (filled($note)) {
+        if (filled($note) && $status !== 'completed') {
             $lines[] = '';
             $lines[] = ($status === 'rejected' ? 'Alasan penolakan' : 'Catatan admin').': '.trim((string) $note);
         }

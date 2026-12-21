@@ -67,7 +67,8 @@ class DealerReturnTest extends TestCase
         $this->seed(DealerReturnSeeder::class);
         $claims = DealerReturn::all();
 
-        $this->assertEqualsCanonicalizing(array_keys(DealerReturn::STATUSES), $claims->pluck('status')->all());
+        $expectedStatuses = array_values(array_diff(array_keys(DealerReturn::STATUSES), ['awaiting_handover']));
+        $this->assertEqualsCanonicalizing($expectedStatuses, $claims->pluck('status')->all());
         $this->assertSame($depo->id, $claims->firstWhere('status', 'approved')->depo_id);
         foreach ($claims as $claim) {
             $this->assertFalse(WhatsAppNumber::isValid($claim->phone));
@@ -92,7 +93,8 @@ class DealerReturnTest extends TestCase
             Storage::disk('local')->assertExists(array_values($claim->evidence));
             $paths = [...$paths, ...array_values($claim->evidence)];
         }
-        $this->assertCount(70, array_unique($paths));
+        $expectedCount = count(array_diff(array_keys(DealerReturn::STATUSES), ['awaiting_handover']));
+        $this->assertCount(7 * $expectedCount, array_unique($paths));
 
         $claim = $claims->firstWhere('category', 'DOA');
         $video = route('returns.evidence', [$claim, 'unboxing']);
@@ -171,7 +173,7 @@ class DealerReturnTest extends TestCase
                 'Tanggal penjualan ke konsumen', $claim->complaint,
                 'Bukti foto', route('returns.evidence', [$claim, 'sale']),
                 'Bukti video', route('returns.evidence', [$claim, 'issue']),
-                'Layak retur · Kirim unit', 'Tidak layak retur · Jangan kirim', 'Simpan keputusan',
+                'Setujui pengiriman ke depo', 'Tidak layak retur · Jangan kirim', 'Simpan keputusan',
             ])
             ->assertMountedActionModalDontSee('Video unboxing');
 
@@ -236,13 +238,13 @@ class DealerReturnTest extends TestCase
             ->assertMountedActionModalSeeHtml(['role="alert"', 'wire:click="callMountedAction({ confirmed: true })"'])
             ->assertActionMounted($review)
             ->assertCount('mountedActions', 1)
-            ->assertMountedActionModalSee(['Setujui retur '.$claim->number().'?', $claim->dealer, 'Ya, setujui retur', 'Kembali'])
+            ->assertMountedActionModalSee(['Setujui pengiriman '.$claim->number().'?', $claim->dealer, 'Ya, setujui pengiriman', 'Kembali'])
             ->assertMountedActionModalDontSee('Simpan keputusan')
             ->callMountedAction()
             ->assertActionMounted($review)
             ->call('cancelDecisionConfirmation')
             ->assertMountedActionModalSee('Simpan keputusan')
-            ->assertMountedActionModalDontSee('Ya, setujui retur')
+            ->assertMountedActionModalDontSee('Ya, setujui pengiriman')
             ->assertActionMounted($review)
             ->assertActionDataSet($approval);
 
@@ -271,14 +273,14 @@ class DealerReturnTest extends TestCase
 
         Livewire::test(ManageDealerReturns::class)
             ->callAction($review, data: $data)
-            ->assertMountedActionModalSee('Ya, setujui retur')
+            ->assertMountedActionModalSee('Ya, setujui pengiriman')
             ->unmountAction()
             ->mountAction($review)
             ->assertMountedActionModalSee('Simpan keputusan')
             ->assertSet('pendingDecision', null)
             ->setActionData($data)
             ->callMountedAction(['confirmed' => true])
-            ->assertMountedActionModalSee('Ya, setujui retur');
+            ->assertMountedActionModalSee('Ya, setujui pengiriman');
 
         $this->assertSame('pending', $claim->refresh()->status);
         Queue::assertNotPushed(SendDealerReturnWhatsAppJob::class);
@@ -451,7 +453,7 @@ class DealerReturnTest extends TestCase
         $this->get('/retur/cek')->assertOk()->assertSee('Masuk dengan WhatsApp')->assertDontSee($claim->number());
     }
 
-    public function test_approval_notifies_dealer_to_ship_and_finishes_the_review(): void
+    public function test_approval_only_authorizes_shipping_for_physical_inspection(): void
     {
         config(['services.whatsapp_gateway.url' => 'https://wag.test', 'services.whatsapp_gateway.token' => 'testing']);
         Http::preventStrayRequests();
@@ -470,20 +472,166 @@ class DealerReturnTest extends TestCase
         $this->assertSame(auth()->id(), last($claim->history)['user_id']);
         $this->assertFalse(auth()->user()->can('update', $claim));
         Livewire::test(ManageDealerReturns::class)
-            ->assertActionVisible(TestAction::make('detail')->table($claim))
+            ->assertActionVisible(TestAction::make('receive')->table($claim))
+            ->assertActionHidden(TestAction::make('detail')->table($claim))
             ->assertActionHidden(TestAction::make('review')->table($claim))
-            ->assertSee('Layak retur')
-            ->assertDontSee(['Terima barang', 'Isi hasil pemeriksaan', 'Terima unit', 'Mulai pemeriksaan', 'Catat hasil', 'Kirim ke dealer', 'Selesaikan retur']);
+            ->assertActionHidden(TestAction::make('inspect')->table($claim))
+            ->assertSee('Disetujui untuk dikirim');
         auth()->logout();
         $this->get(route('returns.status', $claim->token))->assertOk()
             ->assertSee(['Disetujui untuk dikirim', 'Kirim ke gudang Cirebon.'])
-            ->assertDontSee(['Simpan resi', 'Penggantian unit ditentukan setelah pemeriksaan fisik', 'Kami akan memberi tahu Anda saat unit diterima.']);
+            ->assertSee(DealerReturn::APPROVAL_NOTICE)->assertDontSee('Simpan resi');
         Http::assertSentCount(2);
         Http::assertSent(fn ($request): bool => str_contains($request['message']['text'], 'Disetujui untuk dikirim')
             && str_contains($request['message']['text'], 'Silakan kirim unit')
+            && str_contains($request['message']['text'], DealerReturn::APPROVAL_NOTICE)
             && str_contains($request['message']['text'], 'Kirim ke gudang Cirebon.')
             && str_contains($request['message']['text'], $claim->number())
             && ! str_contains(strtolower($request['message']['text']), 'resi'));
+    }
+
+    public function test_physical_inspection_returns_the_original_unit_with_a_private_photo_and_completes(): void
+    {
+        config(['services.whatsapp_gateway.url' => 'https://wag.test', 'services.whatsapp_gateway.token' => 'testing']);
+        Http::preventStrayRequests();
+        Http::fake(['https://wag.test/api/v1/messages' => Http::response(['ok' => true], 202)]);
+        $claim = DealerReturn::factory()->create(['status' => 'approved', 'evidence' => ['front' => 'front.jpg']]);
+        $admin = $this->admin($claim->depo_id);
+        $this->actingAs($admin);
+        $receive = TestAction::make('receive')->table($claim);
+        $inspect = TestAction::make('inspect')->table($claim);
+        Livewire::test(ManageDealerReturns::class)
+            ->mountAction($receive)->assertMountedActionModalSee('Ya, barang sudah diterima')
+            ->callMountedAction()->assertHasNoActionErrors();
+        $this->assertSame('awaiting_inspection', $claim->refresh()->status);
+        $this->assertSame($claim->imei, $claim->active_imei);
+        $proof = route('returns.inspection-photo', $claim->token);
+        $this->get($proof)->assertNotFound();
+        Http::assertSent(fn ($request): bool => str_contains($request['message']['text'], 'Menunggu pemeriksaan'));
+        $reason = 'Ada bekas benturan pada bodi yang tidak terlihat di video.';
+        $page = Livewire::test(ManageDealerReturns::class)
+            ->filterTable('status', 'awaiting_inspection')->assertCanSeeTableRecords([$claim])
+            ->assertActionHidden($receive)
+            ->callAction($inspect, data: [
+                'resolution' => 'unchanged', 'reason' => $reason, 'photo' => UploadedFile::fake()->image('benturan.jpg'),
+            ])->assertHasNoErrors()->assertActionMounted($inspect)
+            ->assertMountedActionModalSee(['Ya, kembalikan unit', 'Kembali ke formulir']);
+        $this->assertSame('awaiting_inspection', $claim->refresh()->status);
+        $this->assertNull($claim->resolution);
+        Http::assertSentCount(1);
+        $page->callMountedAction(['confirmed' => true])->assertHasNoErrors()->assertSet('mountedActions', []);
+        $this->assertSame('completed', $claim->refresh()->status);
+        $this->assertSame('unchanged', $claim->resolution);
+        $this->assertSame('front.jpg', $claim->evidence['front']);
+        Storage::disk('local')->assertExists($claim->evidence['inspection']);
+        $this->assertSame($reason, $claim->inspectionReason());
+        $this->assertNull($claim->active_imei);
+        $this->assertSame(['awaiting_inspection', 'completed'], array_column($claim->history, 'status'));
+        Http::assertSentCount(2);
+        Http::assertSent(fn ($request): bool => str_contains($request['message']['text'], 'Selesai')
+            && str_contains($request['message']['text'], 'tanpa penggantian')
+            && str_contains($request['message']['text'], $reason)
+            && str_contains($request['message']['text'], route('returns.status', $claim->token)));
+        Livewire::test(ManageDealerReturns::class)->filterTable('status', 'completed')
+            ->assertCanSeeTableRecords([$claim])->assertActionHidden($inspect)
+            ->mountAction(TestAction::make('detail')->table($claim))->assertMountedActionModalSee(['Foto hasil pemeriksaan', $reason]);
+        auth()->logout();
+        $this->get(route('returns.status', $claim->token))->assertOk()->assertSee(['Selesai', $reason, $proof]);
+        $this->get($proof)->assertOk()->assertHeader('Content-Type', 'image/jpeg');
+        $this->get(route('returns.evidence', [$claim, 'inspection']))->assertForbidden();
+        $this->get(route('returns.inspection-photo', DealerReturn::factory()->create()->token))->assertNotFound();
+    }
+
+    public function test_physical_inspection_can_replace_the_unit_without_extra_fields(): void
+    {
+        Queue::fake([SendDealerReturnWhatsAppJob::class]);
+        $claim = DealerReturn::factory()->create(['status' => 'awaiting_inspection']);
+        $this->actingAs($this->admin());
+        $inspect = TestAction::make('inspect')->table($claim);
+        $page = Livewire::test(ManageDealerReturns::class)
+            ->callAction($inspect, data: ['resolution' => 'replacement'])
+            ->assertMountedActionModalSee('Ya, ganti unit')
+            ->call('cancelDecisionConfirmation');
+        Queue::assertNotPushed(SendDealerReturnWhatsAppJob::class);
+        $page->callMountedAction(['confirmed' => true])->assertActionMounted($inspect)
+            ->callMountedAction(['confirmed' => true])->assertHasNoActionErrors();
+        $this->assertSame('replacement', $claim->refresh()->resolution);
+        $this->assertSame('completed', $claim->status);
+        $this->assertNull($claim->active_imei);
+        $this->get(route('returns.status', $claim->token))->assertSee('Diganti dengan unit baru')->assertDontSee('Alasan pengembalian');
+        Queue::assertPushed(SendDealerReturnWhatsAppJob::class, 1);
+    }
+
+    public function test_physical_inspection_requires_reason_and_photo_when_returning_without_replacement(): void
+    {
+        Queue::fake([SendDealerReturnWhatsAppJob::class]);
+        $claim = DealerReturn::factory()->create(['status' => 'awaiting_inspection']);
+        $this->actingAs($this->admin());
+        $inspect = TestAction::make('inspect')->table($claim);
+        Livewire::test(ManageDealerReturns::class)
+            ->callAction($inspect, data: ['resolution' => 'unchanged', 'reason' => '   '])
+            ->assertHasActionErrors(['reason' => 'required', 'photo' => 'required']);
+        Livewire::test(ManageDealerReturns::class)
+            ->callAction($inspect, data: ['resolution' => 'unchanged', 'reason' => 'Bodi retak.', 'photo' => UploadedFile::fake()->create('nota.pdf', 10, 'application/pdf')])
+            ->assertHasActionErrors();
+        $this->assertSame('awaiting_inspection', $claim->refresh()->status);
+        Queue::assertNotPushed(SendDealerReturnWhatsAppJob::class);
+        $this->expectException(ValidationException::class);
+        app(DealerReturnService::class)->inspect($claim, auth()->user(), 'unchanged', 'Bodi retak.');
+    }
+
+    public function test_physical_inspection_blocks_skipping_steps_cross_depo_and_duplicate_results(): void
+    {
+        Queue::fake([SendDealerReturnWhatsAppJob::class]);
+        $claim = DealerReturn::factory()->create(['status' => 'approved']);
+        $admin = $this->admin($claim->depo_id);
+        $other = $this->admin(Depo::factory()->create()->id);
+        $service = app(DealerReturnService::class);
+        $this->assertFalse($other->can('receive', $claim));
+        $this->assertFalse($admin->can('inspect', $claim));
+        $service->receive($claim, $admin);
+        $this->assertFalse($other->can('inspect', $claim->fresh()));
+        $service->inspect($claim, $admin, 'replacement');
+        $this->assertSame('completed', $claim->fresh()->status);
+        Queue::assertPushed(SendDealerReturnWhatsAppJob::class, 2);
+        $this->expectException(AuthorizationException::class);
+        $service->inspect($claim, $admin, 'replacement');
+    }
+
+    public function test_admin_table_separates_process_history_from_return_eligibility(): void
+    {
+        $this->actingAs($this->admin());
+        $pending = DealerReturn::factory()->create();
+        $approved = DealerReturn::factory()->create(['status' => 'approved']);
+        $inspection = DealerReturn::factory()->create(['status' => 'awaiting_inspection']);
+        $service = DealerReturn::factory()->create(['status' => 'service']);
+        $rejected = DealerReturn::factory()->create(['status' => 'rejected']);
+        $replaced = DealerReturn::factory()->create(['status' => 'completed', 'resolution' => 'replacement']);
+        $returned = DealerReturn::factory()->create(['status' => 'completed', 'resolution' => 'unchanged']);
+
+        Livewire::test(ManageDealerReturns::class)
+            ->assertSeeInOrder(['Riwayat', 'Status'])
+            ->assertTableColumnFormattedStateSet('status', 'Menunggu keputusan', $pending)
+            ->assertTableColumnFormattedStateSet('status', 'Menunggu pemeriksaan', $inspection)
+            ->assertTableColumnFormattedStateSet('status', 'Diarahkan ke Service Center', $service)
+            ->assertTableColumnFormattedStateSet('status', 'Ditolak', $rejected)
+            ->assertTableColumnFormattedStateSet('status', 'Selesai', $returned)
+            ->assertTableColumnStateSet('eligibility', null, $pending)
+            ->assertTableColumnStateSet('eligibility', null, $approved)
+            ->assertTableColumnStateSet('eligibility', null, $inspection)
+            ->assertTableColumnStateSet('eligibility', null, $service)
+            ->assertTableColumnFormattedStateSet('eligibility', 'Tidak layak diretur', $rejected)
+            ->assertTableColumnFormattedStateSet('eligibility', 'Tidak layak diretur', $returned)
+            ->assertTableColumnFormattedStateSet('eligibility', 'Layak diretur', $replaced)
+            ->filterTable('eligibility', 'ineligible')
+            ->assertCanSeeTableRecords([$rejected, $returned])
+            ->assertCanNotSeeTableRecords([$pending, $approved, $inspection, $service, $replaced])
+            ->filterTable('status', 'completed')
+            ->assertCanSeeTableRecords([$returned])
+            ->assertCanNotSeeTableRecords([$rejected, $replaced])
+            ->filterTable('eligibility', 'eligible')
+            ->assertCanSeeTableRecords([$replaced])
+            ->assertCanNotSeeTableRecords([$returned]);
     }
 
     public function test_old_inspection_results_keep_their_final_decision_without_further_actions(): void
@@ -493,21 +641,21 @@ class DealerReturnTest extends TestCase
         $this->actingAs($this->admin());
 
         Livewire::test(ManageDealerReturns::class)
-            ->filterTable('status', 'approved')
+            ->filterTable('eligibility', 'eligible')
             ->assertCanSeeTableRecords([$replaced])
             ->assertCanNotSeeTableRecords([$returned])
             ->assertActionHidden(TestAction::make('review')->table($replaced))
             ->assertDontSee(['Terima barang', 'Isi hasil pemeriksaan'])
             ->mountAction(TestAction::make('detail')->table($replaced))
-            ->assertMountedActionModalSee(['Layak retur', 'Diganti dengan unit baru']);
+            ->assertMountedActionModalSee(['Hasil retur tersedia', 'Diganti dengan unit baru']);
 
         Livewire::test(ManageDealerReturns::class)
-            ->filterTable('status', 'rejected')
+            ->filterTable('eligibility', 'ineligible')
             ->assertCanSeeTableRecords([$returned])
             ->assertCanNotSeeTableRecords([$replaced])
             ->assertActionHidden(TestAction::make('review')->table($returned))
             ->mountAction(TestAction::make('detail')->table($returned))
-            ->assertMountedActionModalSee(['Tidak layak retur', 'Dikembalikan tanpa penggantian']);
+            ->assertMountedActionModalSee(['Hasil retur tersedia', 'Dikembalikan tanpa penggantian']);
     }
 
     public function test_dealer_only_sees_shipping_instructions_and_cannot_submit_tracking(): void
@@ -523,7 +671,7 @@ class DealerReturnTest extends TestCase
         $this->assertNull($claim->inbound_tracking_number);
     }
 
-    public function test_admin_filters_old_records_by_decision_without_reopening_them(): void
+    public function test_admin_filters_old_records_by_history_without_reopening_them(): void
     {
         $pending = DealerReturn::factory()->create();
         $legacy = DealerReturn::factory()->create(['status' => 'received', 'inbound_tracking_number' => 'AWB-002']);
@@ -531,7 +679,7 @@ class DealerReturnTest extends TestCase
         $this->actingAs($this->admin());
 
         Livewire::test(ManageDealerReturns::class)
-            ->filterTable('status', 'approved')
+            ->filterTable('status', 'received')
             ->assertCanSeeTableRecords([$legacy])
             ->assertCanNotSeeTableRecords([$pending, $rejected])
             ->assertActionHidden(TestAction::make('review')->table($legacy))

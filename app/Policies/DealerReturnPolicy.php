@@ -25,7 +25,21 @@ class DealerReturnPolicy
 
     public function update(User $user, DealerReturn $record): bool
     {
-        return $this->view($user, $record) && $user->can('Update:DealerReturn')
-            && $record->reviewStatus() === 'pending';
+        return $this->canHandle($user, $record) && $record->reviewStatus() === 'pending';
+    }
+
+    public function receive(User $user, DealerReturn $record): bool
+    {
+        return $this->canHandle($user, $record) && $record->status === 'approved';
+    }
+
+    public function inspect(User $user, DealerReturn $record): bool
+    {
+        return $this->canHandle($user, $record) && $record->status === 'awaiting_inspection';
+    }
+
+    private function canHandle(User $user, DealerReturn $record): bool
+    {
+        return $this->view($user, $record) && $user->can('Update:DealerReturn');
     }
 }

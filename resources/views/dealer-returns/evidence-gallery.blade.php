@@ -1,5 +1,12 @@
 @php
     $items = [];
+    if (isset($claim->evidence['inspection'])) {
+        $items[] = [
+            'label' => 'Foto hasil pemeriksaan',
+            'url' => route('returns.evidence', [$claim, 'inspection']),
+            'video' => false,
+        ];
+    }
     foreach (array_intersect_key($claim->submissionFields(), $claim->evidence ?? []) as $key => $field) {
         $items[] = [
             'label' => $field['label'],

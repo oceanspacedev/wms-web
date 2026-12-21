@@ -17,12 +17,18 @@ class DealerReturn extends Model
 
     public const MAX_DAYS = 45;
 
-    public const CATEGORIES = ['FISIK' => 'Kerusakan fisik', 'DOA' => 'Dead on Arrival', 'DAP' => 'Dead at Purchase'];
+    public const CATEGORIES = [
+        'FISIK' => 'Kerusakan fisik',
+        'DOA' => 'Dead on Arrival',
+        'DAP' => 'Dead at Purchase',
+        'FRESH' => 'Retur Fresh',
+    ];
 
     public const CATEGORY_DESCRIPTIONS = [
         'FISIK' => 'Unit mengalami cacat fisik saat diterima/dibuka (mis. bodi penyok, retak, atau segel bermasalah).',
         'DOA' => 'Dead on Arrival — unit mati total atau langsung bermasalah saat baru dibuka dari dus (belum dijual ke konsumen).',
         'DAP' => 'Dead at Purchase — unit mengalami kendala fungsi saat atau setelah dibeli konsumen akhir.',
+        'FRESH' => 'Stok belum terjual, masih baru, belum digunakan, dan segel pabrik utuh. Foto dus tanpa membuka segel.',
     ];
 
     public const STATUSES = [
@@ -30,6 +36,9 @@ class DealerReturn extends Model
         'revision' => 'Perlu revisi',
         'rejected' => 'Ditolak',
         'approved' => 'Disetujui untuk dikirim',
+        'service' => 'Diarahkan ke Service Center',
+        'awaiting_inspection' => 'Menunggu pemeriksaan',
+        'awaiting_handover' => 'Menunggu serah terima',
         'shipped' => 'Dalam pengiriman ke depo',
         'received' => 'Unit diterima depo',
         'processing' => 'Sedang diperiksa',
@@ -46,27 +55,37 @@ class DealerReturn extends Model
         'unchanged' => 'Dikembalikan tanpa penggantian',
     ];
 
+    public const APPROVAL_NOTICE = 'Persetujuan ini hanya untuk pengiriman unit. Keputusan penggantian unit akan kami sampaikan setelah pemeriksaan fisik di depo.';
+
+    public const INSPECTION_RESULTS = [
+        'replacement' => 'Ganti unit baru',
+        'unchanged' => 'Kembalikan ke dealer',
+    ];
+
     public const PROGRESS = [
+        'awaiting_inspection' => 'Unit sudah diterima di depo. Kami akan memberi tahu Anda setelah pemeriksaan fisik selesai.',
         'shipped' => 'Resi pengiriman ke depo sudah tercatat. Simpan bukti pengiriman Anda.',
         'received' => 'Unit sudah diterima oleh depo.',
         'processing' => 'Unit sudah masuk tahap pemeriksaan. Hubungi admin untuk informasi lebih lanjut.',
-        'resolved' => 'Hubungi admin untuk mengatur serah terima hasil retur.',
+        'resolved' => 'Hasil pemeriksaan retur sudah tersedia. Hubungi admin untuk tindak lanjut.',
         'returning' => 'Unit sudah dikirim kembali. Gunakan resi di bawah untuk melacak paket melalui ekspedisi.',
-        'completed' => 'Admin telah mencatat serah terima. Simpan nomor retur ini sebagai referensi.',
+        'completed' => 'Pemeriksaan fisik sudah selesai. Simpan nomor retur ini sebagai referensi.',
     ];
 
     public const DECISIONS = [
-        'approved' => 'Layak retur',
+        'approved' => self::STATUSES['approved'],
+        'service' => 'Diarahkan ke Service Center',
         'rejected' => 'Tidak layak retur',
     ];
 
-    public const REVIEW_LABELS = ['pending' => 'Menunggu keputusan'] + self::DECISIONS;
+    public const REVIEW_LABELS = ['pending' => 'Menunggu keputusan'] + self::STATUSES;
 
-    public const REVIEW_GROUPS = [
-        'pending' => ['pending', 'revision'],
-        'approved' => ['approved', 'shipped', 'received', 'processing', 'resolved', 'returning', 'completed'],
-        'rejected' => ['rejected'],
+    public const ELIGIBILITY_LABELS = [
+        'eligible' => 'Layak diretur',
+        'ineligible' => 'Tidak layak diretur',
     ];
+
+    private const ELIGIBLE_RESOLUTIONS = ['replacement', 'repair', 'refund', 'credit'];
 
     public const PHOTOS = ['receipt' => 'Faktur pembelian', 'label' => 'Label IMEI dus', 'front' => 'Unit tampak depan', 'back' => 'Unit tampak belakang', 'accessories' => 'Kelengkapan unit', 'damage' => 'Detail kerusakan', 'sale' => 'Nota konsumen'];
 
@@ -80,7 +99,7 @@ class DealerReturn extends Model
 
     protected function casts(): array
     {
-        return ['purchased_at' => 'date', 'sold_at' => 'date', 'handed_over_on' => 'date', 'evidence' => 'array', 'history' => 'array', 'form_fields' => 'array', 'additional_data' => 'array'];
+        return ['purchased_at' => 'date', 'sold_at' => 'date', 'handed_over_on' => 'date', 'evidence' => 'array', 'history' => 'array', 'form_fields' => 'array', 'additional_data' => 'array', 'service_center' => 'array'];
     }
 
     public function categoryLabel(): string
@@ -94,7 +113,7 @@ class DealerReturn extends Model
             $record->token = Str::uuid()->toString();
         });
         static::saving(function (self $record): void {
-            $record->active_imei = in_array($record->status, ['rejected', 'completed'], true) ? null : $record->imei;
+            $record->active_imei = in_array($record->status, ['rejected', 'completed', 'service'], true) ? null : $record->imei;
 
             $normalizedPhone = WhatsAppNumber::normalize($record->phone);
             if ($normalizedPhone !== '') {
@@ -137,51 +156,77 @@ class DealerReturn extends Model
 
     public function reviewStatus(): string
     {
-        if ($this->resolution === 'unchanged') {
-            return 'rejected';
-        }
-
-        foreach (self::REVIEW_GROUPS as $decision => $statuses) {
-            if (in_array($this->status, $statuses, true)) {
-                return $decision;
-            }
-        }
-
-        return $this->status;
+        return $this->status === 'revision' ? 'pending' : $this->status;
     }
 
-    public function scopeForReviewStatus(Builder $query, string $decision): Builder
+    public function adminStatusLabel(): string
     {
-        $statuses = self::REVIEW_GROUPS[$decision] ?? null;
-        if (! $statuses) {
-            return $query;
-        }
-
-        return $query->where(function (Builder $query) use ($statuses, $decision): void {
-            $query->whereIn('status', $statuses);
-
-            if ($decision === 'rejected') {
-                $query->orWhere('resolution', 'unchanged');
-            } else {
-                $query->where(fn (Builder $query): Builder => $query->whereNull('resolution')->orWhere('resolution', '!=', 'unchanged'));
-            }
-        });
+        return self::REVIEW_LABELS[$this->status];
     }
 
-    public function transition(string $status, ?string $note = null, ?User $reviewer = null): void
+    public function eligibility(): ?string
+    {
+        return match (true) {
+            $this->status === 'rejected', $this->resolution === 'unchanged' => 'ineligible',
+            in_array($this->resolution, self::ELIGIBLE_RESOLUTIONS, true) => 'eligible',
+            default => null,
+        };
+    }
+
+    public function scopeForEligibility(Builder $query, ?string $eligibility): Builder
+    {
+        return match ($eligibility) {
+            'eligible' => $query->where('status', '!=', 'rejected')->whereIn('resolution', self::ELIGIBLE_RESOLUTIONS),
+            'ineligible' => $query->where(fn (Builder $query): Builder => $query->where('status', 'rejected')->orWhere('resolution', 'unchanged')),
+            default => $query,
+        };
+    }
+
+    public function inspectionReason(): ?string
+    {
+        return collect($this->history)
+            ->first(fn (array $event): bool => in_array($event['status'] ?? null, ['completed', 'awaiting_handover'], true) && filled($event['note'] ?? null))['note'] ?? null;
+    }
+
+    public function allowsService(): bool
+    {
+        return DealerReturnCategory::where('code', $this->subcategory ?? $this->category)
+            ->where('allows_service', true)->exists();
+    }
+
+    public function transition(string $status, ?string $note = null, ?User $reviewer = null, ?ServiceCenter $center = null): void
     {
         $allowed = $reviewer
-            ? $this->exists && $this->reviewStatus() === 'pending' && isset(self::DECISIONS[$status])
-            : $status === 'pending' && (! $this->exists || $this->status === 'revision');
+            ? $this->exists && match ($this->status) {
+                'pending', 'revision' => isset(self::DECISIONS[$status]),
+                'approved' => $status === 'awaiting_inspection',
+                'awaiting_inspection' => $status === 'completed' && isset(self::INSPECTION_RESULTS[$this->resolution])
+                    && ($this->resolution === 'replacement' || (filled($note) && filled($this->evidence['inspection'] ?? null))),
+                default => false,
+            }
+        : $status === 'pending' && (! $this->exists || $this->status === 'revision');
 
         if (! $allowed) {
             throw ValidationException::withMessages(['status' => 'Keputusan tidak tersedia untuk pengajuan ini.']);
         }
 
-        if ($reviewer && blank($note)) {
+        if ($reviewer && isset(self::DECISIONS[$status]) && blank($note)) {
             throw ValidationException::withMessages([
                 'note' => $status === 'rejected' ? 'Alasan penolakan wajib diisi.' : 'Catatan untuk dealer wajib diisi.',
             ]);
+        }
+
+        if ($status === 'service') {
+            if (! $this->allowsService()) {
+                throw ValidationException::withMessages(['status' => 'Kategori ini tidak mengizinkan arahan ke Service Center.']);
+            }
+
+            $contact = ServiceCenter::active()->lockForUpdate()->find($center?->id)?->contact();
+            if (! $contact || $contact !== $center?->contact()) {
+                throw ValidationException::withMessages(['service_center_id' => 'Pilih kembali Service Center yang aktif.']);
+            }
+
+            $this->service_center = $contact;
         }
 
         $this->status = $status;

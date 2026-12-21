@@ -11,7 +11,7 @@
         <p @class([
             'flex items-center gap-2 text-sm font-semibold sm:text-base',
             'text-emerald-700' => in_array($claim->status, ['approved', 'completed'], true),
-            'text-blue-700' => isset(DealerReturn::PROGRESS[$claim->status]) && $claim->status !== 'completed',
+            'text-blue-700' => $claim->status === 'service' || (isset(DealerReturn::PROGRESS[$claim->status]) && $claim->status !== 'completed'),
             'text-red-700' => $claim->status === 'rejected',
             'text-amber-800' => $claim->status === 'pending',
         ])>
@@ -26,10 +26,26 @@
             <div class="space-y-2">
                 <p class="font-semibold">{{ $claim->depo_name ? 'Kirim unit ke depo '.$claim->depo_name : 'Silakan kirim unit ke alamat retur yang diberikan admin.' }}</p>
                 <p class="text-slate-600">Cantumkan nomor retur <strong class="font-medium text-slate-900">{{ $claim->number() }}</strong> pada paket.</p>
+                <p class="font-medium">{{ DealerReturn::APPROVAL_NOTICE }}</p>
                 @if (filled($note))
                     <p class="pt-2 font-medium">Catatan admin</p>
                     <p class="wrap-anywhere whitespace-pre-line">{{ $note }}</p>
                 @endif
+            </div>
+        @elseif ($claim->status === 'service')
+            <h2>Service Center tujuan</h2>
+            <div class="space-y-2 wrap-anywhere">
+                <p><strong>Jangan kirim unit ke depo.</strong></p>
+                <p>Anda bisa menghubungi Service Center melalui WhatsApp atau langsung membawa unit ke alamat berikut.</p>
+                <p class="pt-2 font-semibold">{{ $claim->service_center['name'] }}</p>
+                <p class="whitespace-pre-line">{{ $claim->service_center['address'] }}</p>
+                <a href="https://wa.me/{{ $claim->service_center['whatsapp'] }}" target="_blank" rel="noopener noreferrer"
+                   class="inline-flex items-center gap-2 font-medium text-emerald-700 underline underline-offset-4">
+                    <x-heroicon-o-chat-bubble-left-ellipsis class="size-5" aria-hidden="true" />
+                    WhatsApp +{{ $claim->service_center['whatsapp'] }}
+                </a>
+                <p class="pt-2 font-medium">Catatan admin</p>
+                <p class="whitespace-pre-line">{{ $note }}</p>
             </div>
         @elseif (isset(DealerReturn::PROGRESS[$claim->status]))
             <h2>{{ $claim->resolution ? 'Hasil retur' : 'Langkah berikutnya' }}</h2>
@@ -37,11 +53,18 @@
                 @if ($claim->resolution)
                     <p class="font-semibold">{{ DealerReturn::RESOLUTIONS[$claim->resolution] }}</p>
                 @endif
-                <p>{{ DealerReturn::PROGRESS[$claim->status] }}</p>
-                @if ($claim->handed_over_on)
-                    <p>Serah terima pada <strong>{{ $claim->handed_over_on->format('d/m/Y') }}</strong></p>
+                @if ($claim->resolution === 'unchanged' && $claim->inspectionReason())
+                    <p class="font-medium">Alasan pengembalian</p>
+                    <p class="whitespace-pre-line">{{ $claim->inspectionReason() }}</p>
+                    @if (isset($claim->evidence['inspection']))
+                        <details class="py-1">
+                            <summary class="cursor-pointer font-medium text-blue-700">Lihat foto hasil pemeriksaan</summary>
+                            <img src="{{ route('returns.inspection-photo', $claim->token) }}" loading="lazy" alt="Foto hasil pemeriksaan fisik unit" class="mt-3 max-h-96 w-full rounded-md bg-slate-50 object-contain">
+                        </details>
+                    @endif
                 @endif
-                @if (filled($note))
+                <p>{{ DealerReturn::PROGRESS[$claim->status] }}</p>
+                @if (filled($note) && ! in_array($claim->status, ['awaiting_handover', 'completed'], true))
                     <p class="pt-2 font-medium">Catatan admin</p>
                     <p class="whitespace-pre-line">{{ $note }}</p>
                 @endif
@@ -116,13 +139,14 @@
                         'bg-slate-300' => ! $loop->last,
                         'bg-emerald-600' => $loop->last && $event['status'] === 'completed',
                         'bg-red-600' => $loop->last && $event['status'] === 'rejected',
-                        'bg-amber-500' => $loop->last && ! in_array($event['status'], ['completed', 'rejected'], true),
+                        'bg-blue-600' => $loop->last && $event['status'] === 'service',
+                        'bg-amber-500' => $loop->last && ! in_array($event['status'], ['completed', 'rejected', 'service'], true),
                     ])></span>
                     <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                         <span class="font-medium">{{ DealerReturn::STATUSES[$event['status']] }}</span>
                         <span class="text-slate-500 tabular-nums">{{ $event['at'] }}</span>
                     </div>
-                    @if (! $loop->last && filled($event['note']))
+                    @if (! $loop->last && filled($event['note']) && $event['status'] !== 'awaiting_handover')
                         <p class="mt-1 leading-6 wrap-anywhere whitespace-pre-line text-slate-600">{{ $event['note'] }}</p>
                     @endif
                 </li>

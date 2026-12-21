@@ -42,7 +42,7 @@
         @if ($claims && $claims->isNotEmpty())
             <div class="divide-y divide-slate-200 border-t border-slate-200">
                 @foreach ($claims as $item)
-                    @php($note = last($item->history)['note'] ?? null)
+                    @php($note = $item->inspectionReason() ?? last($item->history)['note'] ?? null)
                     <article class="flex flex-col gap-4 py-6 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
                         <div class="min-w-0 space-y-2 text-sm">
                             <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -64,14 +64,14 @@
                                 <span class="text-slate-500 font-normal">@if ($item->imei) · IMEI •••• {{ substr($item->imei, -4) }} @endif · {{ $item->categoryLabel() }}</span>
                             </p>
                             <p class="text-xs text-slate-600 wrap-anywhere">
-                                {{ $item->dealer }}@if ($item->depo_name) · Depo {{ $item->depo_name }}@endif
+                                {{ $item->dealer }}@if ($item->service_center) · {{ $item->service_center['name'] }}@elseif ($item->depo_name) · Depo {{ $item->depo_name }}@endif
                             </p>
                             @if ($item->resolution)
                                 <p class="text-sm font-medium">{{ DealerReturn::RESOLUTIONS[$item->resolution] }}</p>
                             @endif
                             @if (filled($note))
                                 <p class="text-xs leading-5 text-slate-600 wrap-anywhere">
-                                    <strong class="font-medium text-slate-700">{{ $item->status === 'rejected' ? 'Alasan:' : 'Catatan:' }}</strong>
+                                    <strong class="font-medium text-slate-700">{{ $item->status === 'rejected' || $item->resolution === 'unchanged' ? 'Alasan:' : 'Catatan:' }}</strong>
                                     {{ $note }}
                                 </p>
                             @endif

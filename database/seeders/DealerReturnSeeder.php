@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\DealerReturn;
 use App\Models\Depo;
+use App\Models\ServiceCenter;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -19,7 +20,9 @@ class DealerReturnSeeder extends Seeder
             'pending' => ['Sinar Ponsel', 'DOA', 'Xiaomi', 'Redmi Note 14', 'Unit tidak menyala sejak pertama dibuka.'],
             'revision' => ['Pelangi Seluler', 'FISIK', 'OPPO', 'Reno13', 'Bodi penyok di dekat tombol volume.'],
             'rejected' => ['Mitra Gadget', 'DAP', 'vivo', 'V40', 'Layar berkedip saat diuji konsumen.'],
+            'service' => ['Maju Cell', 'DAP', 'OPPO', 'A60', 'Kamera tidak bisa fokus saat digunakan.'],
             'approved' => ['Cahaya Mobile', 'FISIK', 'Samsung', 'Galaxy A36', 'Kaca kamera retak saat dikeluarkan dari dus.'],
+            'awaiting_inspection' => ['Tunas Cell', 'DOA', 'Xiaomi', 'Redmi 14C', 'Unit tidak bisa menyala.'],
             'shipped' => ['Bintang Cell', 'DOA', 'Infinix', 'Note 50', 'Unit berhenti di logo saat pertama dinyalakan.'],
             'received' => ['Sentra Ponsel', 'DAP', 'realme', '13 Pro', 'Mikrofon tidak berfungsi saat menelepon.'],
             'processing' => ['Prima Seluler', 'DOA', 'Xiaomi', 'POCO X7', 'Baterai tidak dapat diisi sejak dus dibuka.'],
@@ -42,9 +45,16 @@ class DealerReturnSeeder extends Seeder
                     continue;
                 }
 
-                $steps = in_array($status, ['revision', 'rejected'], true)
-                    ? ['pending', $status]
-                    : array_slice(self::FLOW, 0, array_search($status, self::FLOW, true) + 1);
+                if ($status === 'service') {
+                    $this->call(ServiceCenterSeeder::class);
+                    $center = ServiceCenter::where('name', ServiceCenterSeeder::DEMO_NAME)->firstOrFail();
+                }
+
+                $steps = match ($status) {
+                    'revision', 'rejected', 'service' => ['pending', $status],
+                    'awaiting_inspection' => ['pending', 'approved', $status],
+                    default => array_slice(self::FLOW, 0, array_search($status, self::FLOW, true) + 1),
+                };
                 $created = now()->subHours(count($steps) * 12);
                 $destination = in_array('approved', $steps, true) ? $depo : null;
                 $resolution = match ($status) {
@@ -62,6 +72,7 @@ class DealerReturnSeeder extends Seeder
                         'user_id' => null,
                         'note' => match ($step) {
                             'revision' => 'Mohon unggah ulang foto detail bagian yang penyok.',
+                            'service' => 'Bawa nota pembelian dan kartu garansi saat berkunjung.',
                             'rejected' => 'IMEI pada faktur berbeda dari label dus. Ajukan ulang dengan faktur yang sesuai.',
                             'approved' => 'Sertakan dus dan seluruh aksesori saat mengirim unit.',
                             'received' => 'IMEI cocok dan kelengkapan unit sudah diperiksa.',
@@ -85,13 +96,11 @@ class DealerReturnSeeder extends Seeder
                     'purchased_at' => $created->copy()->subDays(7),
                     'sold_at' => $category === 'DAP' ? $created->copy()->subDay() : null,
                     'status' => $status, 'history' => $history, 'resolution' => $resolution,
+                    'service_center' => $status === 'service' ? $center->contact() : null,
                     'inbound_carrier' => in_array('shipped', $steps, true) ? 'JNE' : null,
                     'inbound_tracking_number' => in_array('shipped', $steps, true) ? 'IN-'.$invoice : null,
                     'outbound_carrier' => in_array('returning', $steps, true) ? 'J&T' : null,
                     'outbound_tracking_number' => in_array('returning', $steps, true) ? 'OUT-'.$invoice : null,
-                    'handed_over_on' => $status === 'completed' ? now()->subHours(12) : null,
-                    'handover_recipient' => $status === 'completed' ? 'Rani Demo' : null,
-                    'handover_reference' => $status === 'completed' ? 'BAST-DUMMY-001' : null,
                     'created_at' => $created, 'updated_at' => now()->subHours(12),
                 ]);
                 $this->attachEvidence($claim);
