@@ -16,13 +16,24 @@
     fill: #25d366;
 }
 
-/* Logo WMS berbentuk tulisan lebar. Letak dan tingginya mengikuti tema, aturan ini hanya menjaga rasio gambarnya. */
+/* Logo sudah memuat nama WMS. Pertahankan label aksesibel pada sidebar dan tautan. */
+.mky-si img[src$='/images/logo.svg'] + .mky-sidebar-brand-copy,
+.mky-sidebar-mobile-panel a:has(> img[src$='/images/logo.svg']) + .truncate,
+:is(.mky-si-content, .mky-sidebar-mobile-panel) > .bg-linear-to-br.h-1:first-child {
+    display: none;
+}
+
 .mky-si img[src$='/images/logo.svg'],
 .mky-sidebar-mobile-panel img[src$='/images/logo.svg'] {
     width: auto;
+    object-fit: contain;
 }
 
-.mky-si-collapsed img[src$='/images/logo.svg'] {
+.mky-sidebar-mobile-panel a:has(> img[src$='/images/logo.svg']) {
+    padding-inline: 0.75rem;
+}
+
+:is(html.sidebar-collapsed .mky-si, .mky-si-collapsed) img[src$='/images/logo.svg'] {
     width: 1.5rem;
 }
 
@@ -282,4 +293,87 @@
 
 .dark .wms-sticky-table-scrollbar::-webkit-scrollbar-thumb:hover {
     background: rgb(212 212 216);
+}
+
+.return-overview {
+    section {
+        @apply grid gap-3 py-5 md:grid-cols-[20%_minmax(0,1fr)] md:gap-6;
+    }
+
+    & > section:last-child {
+        @apply pb-0;
+    }
+
+    h3 {
+        @apply text-base font-semibold tracking-tight;
+    }
+
+    dl {
+        @apply grid gap-x-6 gap-y-4 sm:grid-cols-2;
+    }
+
+    dt {
+        @apply text-xs text-gray-500 dark:text-gray-400;
+    }
+
+    dd {
+        @apply mt-1 font-medium;
+    }
+
+    .return-preview {
+        @apply fixed inset-0 m-auto h-[90dvh] max-h-none w-[95vw] max-w-6xl flex-col overflow-hidden rounded-xl bg-gray-900 p-0 text-white shadow-2xl open:flex backdrop:bg-black/80;
+
+        button {
+            @apply grid size-10 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white;
+        }
+    }
+}
+
+.dealer-return {
+    --font-family: 'Inter Variable';
+    overflow-x: clip;
+
+    .return-section {
+        @apply grid grid-cols-1 gap-5 border-t border-slate-200 py-6 md:grid-cols-[30%_minmax(0,1fr)] md:gap-10 md:py-9 lg:gap-16;
+    }
+
+    .return-section > * {
+        @apply min-w-0;
+    }
+
+    .return-section h2 {
+        @apply text-base font-semibold tracking-tight sm:text-lg;
+    }
+
+    .return-section > div:first-child p {
+        @apply mt-1.5 leading-relaxed text-slate-500;
+    }
+
+    .return-section > div:nth-child(2) label {
+        @apply block min-w-0 font-medium text-slate-700;
+    }
+
+    .return-section :is(input:not([type=file]):not([type=radio]):not([type=checkbox]), select, textarea) {
+        @apply block w-full min-w-0 max-w-full rounded-md border border-slate-300 bg-white px-3 py-2.5 text-base font-normal text-slate-900 transition placeholder:text-slate-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none sm:text-sm;
+    }
+
+    .return-section input[type=date] {
+        @apply min-h-[42px] appearance-none;
+    }
+
+    .return-section label :is(input:not([type=file]):not([type=radio]):not([type=checkbox]), select) {
+        @apply mt-2;
+    }
+
+    .proof-grid {
+        @apply grid grid-cols-1 gap-3.5 min-[360px]:grid-cols-2 sm:grid-cols-3 sm:gap-4;
+    }
+
+    .proof-picker {
+        @apply relative flex min-h-16 w-full cursor-pointer items-center justify-center overflow-hidden rounded-md border border-dashed border-slate-300 bg-slate-50/60 px-2 py-2 text-center text-xs transition hover:border-amber-500 hover:bg-amber-50/50 focus-within:ring-2 focus-within:ring-amber-500 sm:min-h-20 sm:px-3 sm:text-sm;
+    }
+
+    [data-selected] .proof-picker {
+        @apply min-h-0 h-auto w-fit border-0 bg-transparent px-0 py-1 text-left text-xs text-amber-700 hover:underline;
+    }
 }

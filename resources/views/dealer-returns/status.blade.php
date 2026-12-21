@@ -1,0 +1,140 @@
+@use('App\Models\DealerReturn')
+@extends('dealer-returns.layout', ['pageTitle' => $claim->number(), 'copyUrl' => route('returns.status', $claim->token)])
+
+@section('content')
+    @php($note = last($claim->history)['note'] ?? null)
+    <div class="mb-6 flex flex-col gap-3 sm:mb-10 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+            <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl lg:text-4xl">Status retur</h1>
+            <p class="mt-2 text-sm text-slate-600 tabular-nums sm:text-base">{{ $claim->number() }}</p>
+        </div>
+        <p @class([
+            'flex items-center gap-2 text-sm font-semibold sm:text-base',
+            'text-emerald-700' => in_array($claim->status, ['approved', 'completed'], true),
+            'text-blue-700' => isset(DealerReturn::PROGRESS[$claim->status]) && $claim->status !== 'completed',
+            'text-red-700' => $claim->status === 'rejected',
+            'text-amber-800' => $claim->status === 'pending',
+        ])>
+            <span aria-hidden="true" class="size-2 rounded-full bg-current"></span>
+            {{ DealerReturn::STATUSES[$claim->status] }}
+        </p>
+    </div>
+
+    <section class="return-section text-sm leading-6">
+        @if ($claim->status === 'approved')
+            <h2>Petunjuk pengiriman</h2>
+            <div class="space-y-2">
+                <p class="font-semibold">{{ $claim->depo_name ? 'Kirim unit ke depo '.$claim->depo_name : 'Silakan kirim unit ke alamat retur yang diberikan admin.' }}</p>
+                <p class="text-slate-600">Cantumkan nomor retur <strong class="font-medium text-slate-900">{{ $claim->number() }}</strong> pada paket.</p>
+                @if (filled($note))
+                    <p class="pt-2 font-medium">Catatan admin</p>
+                    <p class="wrap-anywhere whitespace-pre-line">{{ $note }}</p>
+                @endif
+            </div>
+        @elseif (isset(DealerReturn::PROGRESS[$claim->status]))
+            <h2>{{ $claim->resolution ? 'Hasil retur' : 'Langkah berikutnya' }}</h2>
+            <div class="space-y-2 wrap-anywhere">
+                @if ($claim->resolution)
+                    <p class="font-semibold">{{ DealerReturn::RESOLUTIONS[$claim->resolution] }}</p>
+                @endif
+                <p>{{ DealerReturn::PROGRESS[$claim->status] }}</p>
+                @if ($claim->handed_over_on)
+                    <p>Serah terima pada <strong>{{ $claim->handed_over_on->format('d/m/Y') }}</strong></p>
+                @endif
+                @if (filled($note))
+                    <p class="pt-2 font-medium">Catatan admin</p>
+                    <p class="whitespace-pre-line">{{ $note }}</p>
+                @endif
+            </div>
+        @elseif ($claim->status === 'rejected')
+            <h2>Alasan penolakan</h2>
+            <div class="space-y-3">
+                @if (filled($note))
+                    <p class="wrap-anywhere whitespace-pre-line">{{ $note }}</p>
+                @endif
+                <p class="text-slate-600"><strong class="font-semibold text-slate-900">Jangan kirim unit ke depo.</strong> Hubungi {{ $claim->depo_name ? 'depo '.$claim->depo_name : 'admin' }} jika perlu penjelasan.</p>
+            </div>
+        @elseif (session('submitted_return_id') === $claim->id)
+            <div role="status" class="col-span-full flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-emerald-950 sm:p-5">
+                <x-heroicon-s-check-circle class="size-6 shrink-0 text-emerald-600" aria-hidden="true" />
+                <div>
+                    <h2>Terima kasih! Pengajuan retur Anda berhasil dikirim.</h2>
+                    <p class="mt-1 text-emerald-900!">Mohon tunggu verifikasi dari tim kami. Kirim unit hanya setelah pengajuan Anda disetujui.</p>
+                </div>
+            </div>
+        @else
+            <h2>Langkah berikutnya</h2>
+            <p>Periksa hasil verifikasi melalui halaman ini. Tunggu persetujuan admin sebelum mengirim unit.</p>
+        @endif
+    </section>
+
+    @if ($claim->inbound_tracking_number || $claim->outbound_tracking_number)
+        <section class="return-section text-sm">
+            <h2>Resi pengiriman</h2>
+            <dl class="grid gap-4 wrap-anywhere sm:grid-cols-2">
+                @if ($claim->inbound_tracking_number)
+                    <div>
+                        <dt class="text-slate-500">Ke depo · {{ $claim->inbound_carrier }}</dt>
+                        <dd class="mt-1 font-medium">{{ $claim->inbound_tracking_number }}</dd>
+                    </div>
+                @endif
+                @if ($claim->outbound_tracking_number)
+                    <div>
+                        <dt class="text-slate-500">Ke dealer · {{ $claim->outbound_carrier }}</dt>
+                        <dd class="mt-1 font-medium">{{ $claim->outbound_tracking_number }}</dd>
+                    </div>
+                @endif
+            </dl>
+        </section>
+    @endif
+
+    <section class="return-section text-sm">
+        <h2>Detail unit</h2>
+        <dl class="grid grid-cols-2 gap-x-5 gap-y-4 leading-6 sm:grid-cols-[2fr_1fr_1fr]">
+            <div class="col-span-2 min-w-0 sm:col-span-1">
+                <dt class="text-slate-500">Produk</dt>
+                <dd class="font-medium wrap-anywhere">{{ $claim->unitName() }}</dd>
+            </div>
+            <div>
+                <dt class="text-slate-500">IMEI</dt>
+                <dd class="font-medium tabular-nums">{{ $claim->imei ? '•••• '.substr($claim->imei, -4) : '—' }}</dd>
+            </div>
+            <div>
+                <dt class="text-slate-500">Kategori retur</dt>
+                <dd class="font-medium wrap-anywhere">{{ $claim->categoryLabel() }}</dd>
+            </div>
+        </dl>
+    </section>
+
+    <section class="return-section text-sm">
+        <h2>Riwayat pengajuan</h2>
+        <ol class="border-l border-slate-200">
+            @foreach ($claim->history as $event)
+                <li class="relative pb-5 pl-5 last:pb-0">
+                    <span aria-hidden="true" @class([
+                        'absolute top-1 -left-1.5 size-3 rounded-full ring-4 ring-white',
+                        'bg-slate-300' => ! $loop->last,
+                        'bg-emerald-600' => $loop->last && $event['status'] === 'completed',
+                        'bg-red-600' => $loop->last && $event['status'] === 'rejected',
+                        'bg-amber-500' => $loop->last && ! in_array($event['status'], ['completed', 'rejected'], true),
+                    ])></span>
+                    <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                        <span class="font-medium">{{ DealerReturn::STATUSES[$event['status']] }}</span>
+                        <span class="text-slate-500 tabular-nums">{{ $event['at'] }}</span>
+                    </div>
+                    @if (! $loop->last && filled($event['note']))
+                        <p class="mt-1 leading-6 wrap-anywhere whitespace-pre-line text-slate-600">{{ $event['note'] }}</p>
+                    @endif
+                </li>
+            @endforeach
+        </ol>
+    </section>
+
+    <div class="flex flex-col gap-4 border-t border-slate-200 pt-6 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-5">
+        <p class="max-w-md leading-6 text-slate-600">Simpan tautan ini atau gunakan nomor WhatsApp Anda di halaman cek status untuk melihat perkembangan retur.</p>
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+            <a href="{{ route('returns.track') }}" class="w-full rounded-md border border-slate-300 bg-white px-5 py-3 text-center font-medium text-slate-700 transition hover:bg-slate-50 sm:w-auto">Semua retur saya</a>
+            <a href="{{ route('returns.create') }}" class="w-full shrink-0 rounded-md bg-amber-500 px-6 py-3 text-center font-semibold text-slate-950 shadow-xs transition hover:bg-amber-400 sm:w-auto">Ajukan retur baru</a>
+        </div>
+    </div>
+@endsection

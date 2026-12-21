@@ -65,6 +65,7 @@ class AdminPanelProvider extends PanelProvider
             ->navigationGroups([
                 'Logistik & Ekspedisi',
                 'Tracking Order',
+                'Retur',
                 'Ekspedisi',
                 'Audit',
                 'Master Data',

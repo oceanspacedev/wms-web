@@ -10,6 +10,8 @@ class WhatsappOtp extends Model
 
     public const PURPOSE_UPDATE_WHATSAPP = 'update_whatsapp';
 
+    public const PURPOSE_DEALER_RETURN = 'dealer_return';
+
     /**
      * @var list<string>
      */

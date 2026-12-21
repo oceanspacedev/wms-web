@@ -19,7 +19,7 @@ class WhatsAppOtpService
     /**
      * @return array{otp_record: WhatsappOtp, expires_in: int}
      */
-    public function issue(User $user, string $number, string $purpose): array
+    public function issue(?User $user, string $number, string $purpose): array
     {
         $expiresIn = (int) config('services.whatsapp.otp_expires_in', 300);
         $expiresAt = now()->addSeconds($expiresIn);
@@ -32,7 +32,7 @@ class WhatsAppOtpService
             ->update(['expires_at' => now()]);
 
         $otpRecord = WhatsappOtp::query()->create([
-            'user_id' => $user->id,
+            'user_id' => $user?->id,
             'whatsapp_number' => $number,
             'purpose' => $purpose,
             'otp_hash' => Hash::make($otp),
@@ -41,12 +41,16 @@ class WhatsAppOtpService
         ]);
 
         try {
-            $this->whatsApp->sendOtp($number, $otp);
+            if ($purpose === WhatsappOtp::PURPOSE_DEALER_RETURN) {
+                $this->whatsApp->sendDealerReturnOtp($number, $otp);
+            } else {
+                $this->whatsApp->sendOtp($number, $otp);
+            }
         } catch (Throwable $exception) {
             $otpRecord->forceFill(['expires_at' => now()])->save();
 
             Log::warning('Gagal mengirim OTP WhatsApp', [
-                'user_id' => $user->id,
+                'user_id' => $user?->id,
                 'purpose' => $purpose,
                 'whatsapp_last4' => substr($number, -4),
                 'error' => $exception->getMessage(),
@@ -61,14 +65,18 @@ class WhatsAppOtpService
         ];
     }
 
-    public function verify(User $user, string $number, string $purpose, string $otp): ?WhatsappOtp
+    public function verify(?User $user, string $number, string $purpose, string $otp): ?WhatsappOtp
     {
         $otpRecord = WhatsappOtp::query()
             ->where('whatsapp_number', $number)
             ->where('purpose', $purpose)
-            ->where(function ($query) use ($user): void {
-                $query->where('user_id', $user->id)->orWhereNull('user_id');
-            })
+            ->when(
+                $user !== null,
+                fn ($query) => $query->where(function ($nested) use ($user): void {
+                    $nested->where('user_id', $user->id)->orWhereNull('user_id');
+                }),
+                fn ($query) => $query->whereNull('user_id'),
+            )
             ->whereNull('verified_at')
             ->latest('id')
             ->first();
