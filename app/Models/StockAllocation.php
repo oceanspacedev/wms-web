@@ -16,6 +16,7 @@ class StockAllocation extends Model
      */
     protected $fillable = [
         'name',
+        'badan_usaha_id',
         'file_name',
         'stock_date',
         'sales_import_id',
@@ -82,6 +83,14 @@ class StockAllocation extends Model
     public function mutations(): HasMany
     {
         return $this->hasMany(StockMutation::class);
+    }
+
+    /**
+     * @return BelongsTo<BadanUsaha, $this>
+     */
+    public function badanUsaha(): BelongsTo
+    {
+        return $this->belongsTo(BadanUsaha::class);
     }
 
     /**

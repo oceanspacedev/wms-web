@@ -174,23 +174,23 @@
 .fi-modal-window:has(.allocation-explanation) {
     display: flex;
     flex-direction: column;
-    width: min(48rem, calc(100vw - 2rem));
+    width: min(42rem, calc(100vw - 2rem));
     max-width: calc(100vw - 2rem);
     max-height: calc(100dvh - 2rem);
     overflow: hidden;
 
     .fi-modal-header {
         flex-shrink: 0;
-        padding: 1rem 1.25rem 0.75rem;
+        padding: 1.25rem 1.5rem 0.75rem;
     }
 
     .fi-modal-heading {
         font-size: 1rem;
-        line-height: 1.5;
+        line-height: 1.4;
     }
 
     .fi-modal-description {
-        font-size: 0.8125rem;
+        font-size: 0.75rem;
         line-height: 1.5;
         overflow-wrap: anywhere;
     }
@@ -199,18 +199,12 @@
         min-height: 0;
         overflow-y: auto;
         overscroll-behavior: contain;
-        padding: 0.5rem 1.25rem;
+        padding: 0.5rem 1.5rem;
     }
 
     .fi-modal-footer {
         flex-shrink: 0;
-        padding: 0.75rem 1.25rem 1rem;
-    }
-
-    .allocation-explanation dd {
-        min-width: 0;
-        flex-shrink: 1;
-        overflow-wrap: anywhere;
+        padding: 0.75rem 1.5rem 1.25rem;
     }
 
     @media (max-width: 639px) {
