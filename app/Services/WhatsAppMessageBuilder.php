@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\DealerReturn;
 use App\Models\User;
 
 class WhatsAppMessageBuilder
@@ -12,6 +13,110 @@ class WhatsAppMessageBuilder
         $appName = (string) config('app.name');
 
         return "Kode masuk {$appName}: {$otp}. Berlaku {$minutes} menit. Jangan bagikan kode ini kepada siapa pun.";
+    }
+
+    public function dealerReturnOtpMessage(string $otp): string
+    {
+        $minutes = max(1, (int) ceil(((int) config('services.whatsapp.otp_expires_in', 300)) / 60));
+
+        return "Kode cek status retur WMS: *{$otp}*. Berlaku {$minutes} menit. Jangan bagikan kode ini kepada siapa pun.";
+    }
+
+    public function dealerReturnSubmittedMessage(DealerReturn $claim): string
+    {
+        return implode("\n", [
+            "Halo *{$claim->pic}* ({$claim->dealer}),",
+            '',
+            "Pengajuan retur *{$claim->number()}* sudah kami terima.",
+            "Unit: *{$claim->unitName()}* ({$claim->categoryLabel()})",
+            'Status: *'.DealerReturn::STATUSES[$claim->status].'*',
+            '',
+            'Cek status pengajuan Anda melalui tautan berikut:',
+            route('returns.status', $claim->token),
+            '',
+            'Atau masuk kapan saja menggunakan nomor WhatsApp ini di:',
+            route('returns.track'),
+        ]);
+    }
+
+    public function dealerReturnReviewedMessage(DealerReturn $claim, string $status, ?string $note = null): string
+    {
+        $lines = [
+            "Halo *{$claim->pic}* ({$claim->dealer}),",
+            '',
+            "Update status pengajuan retur *{$claim->number()}* ({$claim->unitName()}):",
+            'Status: *'.(DealerReturn::STATUSES[$status] ?? $status).'*',
+        ];
+
+        if ($status === 'approved') {
+            $lines[] = $claim->depo_name
+                ? "Silakan kirim unit ke depo *{$claim->depo_name}*."
+                : 'Silakan kirim unit ke alamat retur yang diberikan admin.';
+            $lines[] = "Cantumkan nomor retur *{$claim->number()}* pada paket.";
+            $lines[] = '';
+            $lines[] = $claim->approvalNotice();
+        } elseif ($status === 'service') {
+            $center = $claim->service_center;
+            $lines[] = '*Jangan kirim unit ke depo.*';
+            $lines[] = '';
+            $lines[] = 'Anda bisa menghubungi Service Center melalui WhatsApp atau langsung membawa unit ke alamat berikut.';
+            $lines[] = '';
+            $lines[] = "*{$center['name']}*";
+            $lines[] = $center['address'];
+            $lines[] = "WhatsApp: +{$center['whatsapp']}";
+            $lines[] = "https://wa.me/{$center['whatsapp']}";
+        } elseif ($status === 'rejected') {
+            $lines[] = '*Jangan kirim unit ke depo.*';
+        } elseif ($status === 'completed' && $claim->freshSettlementMessage() !== null) {
+            $lines[] = '';
+            $lines[] = '*Hasil pemeriksaan Retur Fresh*';
+            $lines[] = 'Penyelesaian: *'.$claim->inspectionResults()[$claim->resolution].'*';
+            $lines[] = $claim->freshSettlementMessage();
+            $lines[] = '';
+            $lines[] = ($claim->resolution === 'unchanged' ? 'Alasan pengembalian: ' : 'Keterangan admin: ').($claim->inspectionReason() ?? $note);
+            if (isset($claim->evidence['inspection'])) {
+                $lines[] = 'Foto hasil pemeriksaan bisa Anda lihat di halaman status retur.';
+            }
+        } elseif ($status === 'completed') {
+            $lines[] = '';
+            $lines[] = '*Hasil pemeriksaan fisik*';
+            if ($claim->resolution === 'unchanged') {
+                $lines[] = 'Setelah kami periksa, unit belum memenuhi syarat retur. Unit akan dikembalikan kepada Anda tanpa penggantian.';
+                if ($claim->inspectionReason()) {
+                    $lines[] = 'Alasan: '.$claim->inspectionReason();
+                }
+                $lines[] = 'Foto hasil pemeriksaan bisa Anda lihat di halaman status retur.';
+            } elseif ($claim->resolution === 'replacement') {
+                $lines[] = 'Unit memenuhi syarat retur dan akan diganti dengan unit baru.';
+            } elseif ($claim->resolution) {
+                $lines[] = 'Hasil retur: *'.DealerReturn::RESOLUTIONS[$claim->resolution].'*';
+            }
+            $lines[] = DealerReturn::PROGRESS[$status];
+        } elseif (isset(DealerReturn::PROGRESS[$status])) {
+            if ($claim->resolution) {
+                $lines[] = 'Hasil retur: *'.DealerReturn::RESOLUTIONS[$claim->resolution].'*';
+            }
+            $lines[] = DealerReturn::PROGRESS[$status];
+            if ($status === 'shipped') {
+                $lines[] = "Resi ke depo: {$claim->inbound_carrier} · {$claim->inbound_tracking_number}";
+            } elseif ($status === 'returning') {
+                $lines[] = "Resi ke dealer: {$claim->outbound_carrier} · {$claim->outbound_tracking_number}";
+            }
+        }
+
+        if (filled($note) && $status !== 'completed') {
+            $lines[] = '';
+            $lines[] = ($status === 'rejected' ? 'Alasan penolakan' : 'Catatan admin').': '.trim((string) $note);
+        }
+
+        $lines[] = '';
+        $lines[] = 'Lihat detail lengkapnya di:';
+        $lines[] = route('returns.status', $claim->token);
+        $lines[] = '';
+        $lines[] = 'Cek semua riwayat retur Anda di:';
+        $lines[] = route('returns.track');
+
+        return implode("\n", $lines);
     }
 
     /**
