@@ -62,6 +62,7 @@ class ViewStockAllocation extends ViewRecord
             && $record->lines()->whereNotNull('target_dos')->where('target_dos', '!=', $record->target_dos)->exists();
 
         return implode(' · ', array_filter([
+            $record->badanUsaha?->nama,
             // Dari laporan stok ERP: tanggal posisi stok & periode penjualan yang dipakai sebagai angka laku
             $record->usesStockReport() ? 'stok '.$record->stock_date->format('d/m/Y') : $record->created_at?->format('d/m/Y H:i'),
             $record->sales_start && $record->sales_end

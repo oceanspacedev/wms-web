@@ -12,6 +12,7 @@ use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\ViewAction;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 
@@ -37,6 +38,14 @@ class StockAllocationsTable
                         $record->sku_count.' SKU',
                     ])),
 
+                TextColumn::make('badanUsaha.nama')
+                    ->label('Badan Usaha')
+                    ->badge()
+                    ->color('gray')
+                    ->placeholder('—')
+                    ->searchable()
+                    ->sortable(),
+
                 TextColumn::make('transfer_qty')
                     ->label('Transfer')
                     ->formatStateUsing(fn ($state): string => StockAllocationResource::units($state))
@@ -58,6 +67,13 @@ class StockAllocationsTable
                 TextColumn::make('creator.name')
                     ->label('Diupload oleh')
                     ->toggleable(isToggledHiddenByDefault: true),
+            ])
+            ->filters([
+                SelectFilter::make('badan_usaha_id')
+                    ->label('Badan Usaha')
+                    ->relationship('badanUsaha', 'nama', fn (Builder $query): Builder => $query->where('is_active', true)->orderBy('nama'))
+                    ->searchable()
+                    ->preload(),
             ])
             ->defaultSort('created_at', 'desc')
             ->recordActions([

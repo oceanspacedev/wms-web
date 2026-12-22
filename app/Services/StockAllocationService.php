@@ -65,14 +65,15 @@ class StockAllocationService
         private StockReportReader $stockReport,
     ) {}
 
-    public function import(string $path, string $name, ?string $fileName, int $targetDos, int $minTransferQty, ?int $userId, bool $useBrandTargets = true): StockAllocation
+    public function import(string $path, string $name, ?string $fileName, int $targetDos, int $minTransferQty, ?int $userId, bool $useBrandTargets = true, ?int $badanUsahaId = null): StockAllocation
     {
         $report = $this->stockReport->read($path);
-        [$rows, $sources] = $report !== null ? $this->fromStockReport($report) : [$this->read($path), []];
+        [$rows, $sources] = $report !== null ? $this->fromStockReport($report, $badanUsahaId) : [$this->read($path), []];
 
-        return DB::transaction(function () use ($rows, $sources, $name, $fileName, $targetDos, $minTransferQty, $userId, $useBrandTargets): StockAllocation {
+        return DB::transaction(function () use ($rows, $sources, $name, $fileName, $targetDos, $minTransferQty, $userId, $useBrandTargets, $badanUsahaId): StockAllocation {
             $allocation = StockAllocation::create([
                 'name' => $name,
+                'badan_usaha_id' => $badanUsahaId,
                 'file_name' => $fileName,
                 'target_dos' => $targetDos,
                 'use_brand_targets' => $useBrandTargets,
@@ -501,7 +502,7 @@ class StockAllocationService
      * @param  array{stock_date: ?string, rows: list<array<string, mixed>>}  $report
      * @return array{0: list<array<string, mixed>>, 1: array<string, mixed>} [baris, sumber data alokasi]
      */
-    private function fromStockReport(array $report): array
+    private function fromStockReport(array $report, ?int $badanUsahaId = null): array
     {
         $regions = WarehouseMapping::query()
             ->where('is_active', true)
@@ -514,7 +515,7 @@ class StockAllocationService
             throw new RuntimeException('Belum ada gudang yang punya region. Isi kolom Region di menu Pemetaan Gudang.');
         }
 
-        $sales = $this->salesImportFor($report['stock_date']);
+        $sales = $this->salesImportFor($report['stock_date'], $badanUsahaId);
 
         if ($sales === null) {
             throw new RuntimeException('Belum ada laporan penjualan untuk menghitung laku. Upload dulu di Laporan Penjualan CSA.');
@@ -545,8 +546,13 @@ class StockAllocationService
             return $key;
         };
 
+        $salesItems = $sales->items()->where('is_unit', true)->where('qty', '>', 0)->get();
+        $salesUnitSkus = array_fill_keys($salesItems->pluck('kode_barang')->all(), true);
+
         foreach ($report['rows'] as $row) {
-            if ($row['qty'] <= 0 || ! ItemName::describe($row['name'], $row['sort_code'])[2]) {
+            $isUnit = ItemName::describe($row['name'], $row['sort_code'])[2] || isset($salesUnitSkus[$row['sku']]);
+
+            if ($row['qty'] <= 0 || ! $isUnit) {
                 continue;
             }
 
@@ -561,7 +567,7 @@ class StockAllocationService
             $items[$key][$isTransit ? 'incoming' : 'stock'] += $row['qty'];
         }
 
-        foreach ($sales->items()->where('is_unit', true)->where('qty', '>', 0)->get() as $item) {
+        foreach ($salesItems as $item) {
             $warehouse = strtoupper($item->kode_gudang);
 
             if (isset($regions[$warehouse])) {
@@ -573,7 +579,7 @@ class StockAllocationService
         $rows = array_values(array_filter($items, fn (array $item): bool => ! in_array($item['region'], self::EXCLUDED_REGIONS, true)));
 
         return [$rows, [
-            'stock_date' => $report['stock_date'],
+            'stock_date' => $report['stock_date'] ?? now()->toDateString(),
             'sales_import_id' => $sales->id,
             'sales_start' => $sales->period_start,
             'sales_end' => $sales->period_end,
@@ -582,17 +588,31 @@ class StockAllocationService
 
     /**
      * Laporan penjualan terbaru yang periodenya berakhir sebelum/pada tanggal stok (kalau tidak ada, yang terbaru).
+     * Jika badan usaha dipilih, prioritaskan laporan penjualan milik badan usaha tersebut.
      */
-    private function salesImportFor(?string $stockDate): ?CsaImport
+    private function salesImportFor(?string $stockDate, ?int $badanUsahaId = null): ?CsaImport
     {
-        $query = fn () => CsaImport::query()
+        $baseQuery = fn (bool $filterCompany = false) => CsaImport::query()
             ->where('status', 'completed')
             ->where('report_type', CsaImport::REPORT_SALES)
-            ->whereHas('items')
+            ->whereHas('items', fn ($items) => $items->where('is_unit', true))
+            ->when(
+                $filterCompany && $badanUsahaId !== null,
+                fn ($query) => $query->whereHas('shipments', fn ($shipments) => $shipments->where('badan_usaha_id', $badanUsahaId)),
+            )
             ->orderByDesc('period_end')
             ->orderByDesc('id');
 
-        return ($stockDate !== null ? $query()->whereDate('period_end', '<=', $stockDate)->first() : null) ?? $query()->first();
+        if ($badanUsahaId !== null) {
+            $forCompany = ($stockDate !== null ? $baseQuery(true)->whereDate('period_end', '<=', $stockDate)->first() : null)
+                ?? $baseQuery(true)->first();
+
+            if ($forCompany !== null) {
+                return $forCompany;
+            }
+        }
+
+        return ($stockDate !== null ? $baseQuery()->whereDate('period_end', '<=', $stockDate)->first() : null) ?? $baseQuery()->first();
     }
 
     /**

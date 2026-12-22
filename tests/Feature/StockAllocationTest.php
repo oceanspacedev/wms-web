@@ -7,6 +7,7 @@ use App\Filament\Resources\StockAllocations\Pages\ViewStockAllocation;
 use App\Filament\Resources\StockAllocations\RelationManagers\LinesRelationManager;
 use App\Filament\Resources\StockAllocations\RelationManagers\MutationsRelationManager;
 use App\Filament\Resources\StockAllocations\RelationManagers\TransfersRelationManager;
+use App\Models\BadanUsaha;
 use App\Models\StockAllocation;
 use App\Models\StockAllocationLine;
 use App\Models\StockAllocationTransfer;
@@ -161,10 +162,12 @@ class StockAllocationTest extends TestCase
     {
         Storage::fake('local');
         $this->actingAsAdmin(['ViewAny:StockAllocation', 'View:StockAllocation', 'Create:StockAllocation']);
+        $badanUsaha = BadanUsaha::query()->where('is_active', true)->orderBy('id')->firstOrFail();
         $path = $this->workbook(['Data' => $this->dataRows()]);
 
         Livewire::test(ListStockAllocations::class)
             ->callAction('upload', data: [
+                'badan_usaha_id' => $badanUsaha->id,
                 'file' => UploadedFile::fake()->createWithContent('DOS Oktober.xlsx', (string) file_get_contents($path)),
                 'target_dos' => 30,
                 'min_transfer_qty' => 2,
@@ -177,8 +180,17 @@ class StockAllocationTest extends TestCase
 
         $allocation = StockAllocation::sole();
         $this->assertSame('DOS Oktober', $allocation->name);
+        $this->assertSame($badanUsaha->id, $allocation->badan_usaha_id);
         $this->assertSame(300, $allocation->transfer_qty);
         $this->assertSame([], Storage::disk('local')->allFiles('stock-allocation-imports'));
+
+        Livewire::test(ListStockAllocations::class)
+            ->assertSee($badanUsaha->nama)
+            ->filterTable('badan_usaha_id', $badanUsaha->id)
+            ->assertCanSeeTableRecords([$allocation]);
+
+        Livewire::test(ViewStockAllocation::class, ['record' => $allocation->getRouteKey()])
+            ->assertSee($badanUsaha->nama);
     }
 
     public function test_upload_is_hidden_without_create_permission(): void
