@@ -37,11 +37,12 @@ class DealerReturnService
         $path = null;
         try {
             $this->handle($record, $admin, 'inspect', function (DealerReturn $claim) use ($admin, $resolution, $reason, $photo, &$path): void {
+                $needsNote = $claim->requiresInspectionNote($resolution);
                 Validator::make(compact('resolution', 'reason', 'photo'), [
-                    'resolution' => ['required', Rule::in(array_keys(DealerReturn::INSPECTION_RESULTS))],
-                    'reason' => ['exclude_unless:resolution,unchanged', 'required', 'string', 'max:1000'],
+                    'resolution' => ['required', Rule::in(array_keys($claim->inspectionResults()))],
+                    'reason' => [Rule::excludeIf(! $needsNote), 'required', 'string', 'max:1000'],
                     'photo' => ['exclude_unless:resolution,unchanged', 'required', 'image', 'mimes:jpg,jpeg,png', 'max:5120'],
-                ], [], ['reason' => 'alasan pengembalian', 'photo' => 'foto pemeriksaan'])->validate();
+                ], [], ['reason' => $resolution === 'unchanged' ? 'alasan pengembalian' : 'keterangan untuk dealer', 'photo' => 'foto pemeriksaan'])->validate();
 
                 if ($resolution === 'unchanged') {
                     $path = Storage::disk('local')->putFile('dealer-returns/'.$claim->id.'/inspection', $photo);
@@ -52,7 +53,7 @@ class DealerReturnService
                 }
 
                 $claim->resolution = $resolution;
-                $claim->transition('completed', $resolution === 'unchanged' ? trim($reason) : null, $admin);
+                $claim->transition('completed', $needsNote ? trim($reason) : null, $admin);
             });
         } catch (Throwable $exception) {
             if ($path && (DealerReturn::find($record->id)?->evidence['inspection'] ?? null) !== $path) {

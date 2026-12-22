@@ -26,7 +26,7 @@
             <div class="space-y-2">
                 <p class="font-semibold">{{ $claim->depo_name ? 'Kirim unit ke depo '.$claim->depo_name : 'Silakan kirim unit ke alamat retur yang diberikan admin.' }}</p>
                 <p class="text-slate-600">Cantumkan nomor retur <strong class="font-medium text-slate-900">{{ $claim->number() }}</strong> pada paket.</p>
-                <p class="font-medium">{{ DealerReturn::APPROVAL_NOTICE }}</p>
+                <p class="font-medium">{{ $claim->approvalNotice() }}</p>
                 @if (filled($note))
                     <p class="pt-2 font-medium">Catatan admin</p>
                     <p class="wrap-anywhere whitespace-pre-line">{{ $note }}</p>
@@ -53,7 +53,14 @@
                 @if ($claim->resolution)
                     <p class="font-semibold">{{ DealerReturn::RESOLUTIONS[$claim->resolution] }}</p>
                 @endif
-                @if ($claim->resolution === 'unchanged' && $claim->inspectionReason())
+                @if ($claim->status === 'completed' && $claim->freshSettlementMessage())
+                    <p>{{ $claim->freshSettlementMessage() }}</p>
+                    @if ($claim->resolution !== 'unchanged' && filled($claim->inspectionReason()))
+                        <p class="font-medium">Keterangan admin</p>
+                        <p class="whitespace-pre-line">{{ $claim->inspectionReason() }}</p>
+                    @endif
+                @endif
+                @if ($claim->resolution === 'unchanged' && filled($claim->inspectionReason()))
                     <p class="font-medium">Alasan pengembalian</p>
                     <p class="whitespace-pre-line">{{ $claim->inspectionReason() }}</p>
                     @if (isset($claim->evidence['inspection']))

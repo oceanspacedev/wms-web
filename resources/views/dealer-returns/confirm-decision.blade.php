@@ -1,6 +1,9 @@
 @php
     [$question, $message, $button, $color] = match ($choice) {
-        'approved' => ['Setujui pengiriman', 'akan diminta mengirim unit untuk pemeriksaan fisik. Penggantian diputuskan setelah pemeriksaan.', 'Ya, setujui pengiriman', 'success'],
+        'approved' => ['Setujui pengiriman', 'akan diminta mengirim unit untuk pemeriksaan fisik. Hasil retur ditentukan setelah pemeriksaan.', 'Ya, setujui pengiriman', 'success'],
+        'invoice_adjustment' => ['Pilih Balik Nota untuk', 'akan diberi tahu bahwa nilai retur akan mengurangi tagihan faktur terkait.', 'Ya, pilih Balik Nota', 'success'],
+        'credit' => ['Pilih Nota Kredit untuk', 'akan diberi tahu bahwa nilai retur akan menjadi saldo kredit untuk pembelian berikutnya.', 'Ya, pilih Nota Kredit', 'info'],
+        'exchange' => ['Pilih Tukar Barang untuk', 'akan menerima petunjuk penukaran sesuai keterangan yang Anda isi.', 'Ya, pilih Tukar Barang', 'warning'],
         'replacement' => ['Ganti unit untuk', 'akan menerima unit baru.', 'Ya, ganti unit', 'success'],
         'unchanged' => ['Kembalikan unit tanpa penggantian untuk retur', 'akan menerima unit semula. Alasan dan foto pemeriksaan akan tampil di halaman status.', 'Ya, kembalikan unit', 'danger'],
         'service' => ['Konfirmasi arahan servis untuk', 'akan diarahkan ke '.$center['name'].' dan diminta tidak mengirim unit ke depo.', 'Ya, arahkan ke servis', 'info'],

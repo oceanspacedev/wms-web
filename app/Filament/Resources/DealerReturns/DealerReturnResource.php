@@ -53,6 +53,11 @@ class DealerReturnResource extends Resource
                 TextColumn::make('id')->label('No. retur')->formatStateUsing(fn (DealerReturn $record): string => $record->number())
                     ->description(fn (DealerReturn $record): string => $record->created_at->format('d M Y H:i'))->sortable(),
                 TextColumn::make('dealer')->label('Dealer')->searchable(['dealer', 'dealer_code'])->description(fn (DealerReturn $record): string => $record->depo_name ?? 'Form umum'),
+                TextColumn::make('pic')->label('Nama PIC')->wrap()
+                    ->description(fn (DealerReturn $record): string => $record->localPhone())
+                    ->searchable(query: fn (Builder $query, string $search): Builder => $query
+                        ->where('pic', 'like', "%{$search}%")
+                        ->orWhere(fn (Builder $query): Builder => $query->forPhone($search))),
                 TextColumn::make('product')->label('Produk')->state(fn (DealerReturn $record): string => $record->unitName())->searchable(['brand', 'product', 'imei', 'invoice', 'inbound_tracking_number', 'outbound_tracking_number'])
                     ->description(fn (DealerReturn $record): ?string => $record->imei),
                 TextColumn::make('category')->label('Kategori')->badge()->color('gray')
@@ -77,6 +82,8 @@ class DealerReturnResource extends Resource
                 SelectFilter::make('status')->label('Riwayat')->options(collect(DealerReturn::REVIEW_LABELS)->except('awaiting_handover')->all()),
                 SelectFilter::make('eligibility')->label('Status')->options(DealerReturn::ELIGIBILITY_LABELS)
                     ->query(fn (Builder $query, array $data): Builder => $query->forEligibility($data['value'] ?? null)),
+                SelectFilter::make('resolution')->label('Hasil retur')->multiple()
+                    ->options(DealerReturn::INSPECTION_RESULTS + DealerReturn::RESOLUTIONS),
                 SelectFilter::make('category')->label('Kategori')->options(fn (): array => DealerReturnCategory::whereNull('parent_id')->pluck('name', 'code')->all()),
                 SelectFilter::make('subcategory')->label('Subkategori')
                     ->options(fn (): array => DealerReturnCategory::whereNotNull('parent_id')->pluck('name', 'code')->all())
@@ -170,14 +177,21 @@ class DealerReturnResource extends Resource
             ->modalDescription('Bandingkan kondisi fisik unit dengan bukti dari dealer, lalu pilih hasil pemeriksaan.')
             ->schema([
                 ToggleButtons::make('resolution')->label('Hasil pemeriksaan fisik')
-                    ->options(DealerReturn::INSPECTION_RESULTS)
-                    ->colors(['replacement' => 'success', 'unchanged' => 'danger'])
+                    ->options(fn (DealerReturn $record): array => $record->inspectionResults())
+                    ->colors(['replacement' => 'success', 'invoice_adjustment' => 'success', 'credit' => 'info', 'exchange' => 'warning', 'unchanged' => 'danger'])
                     ->inline()->live()->required()
                     ->disabled(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
                     ->dehydrated(),
-                Textarea::make('reason')->label('Alasan pengembalian untuk dealer')
-                    ->placeholder('Jelaskan kondisi unit yang berbeda dari pengajuan.')
-                    ->visible(fn (Get $get): bool => $get('resolution') === 'unchanged')
+                Textarea::make('reason')
+                    ->label(fn (Get $get): string => $get('resolution') === 'unchanged' ? 'Alasan pengembalian untuk dealer' : 'Keterangan untuk dealer')
+                    ->placeholder(fn (Get $get): string => match ($get('resolution')) {
+                        'invoice_adjustment' => 'Cantumkan nomor faktur dan rincian pengurangan tagihan.',
+                        'credit' => 'Jelaskan nilai dan cara penggunaan nota kredit.',
+                        'exchange' => 'Sebutkan barang pengganti dan cara penukarannya.',
+                        default => 'Jelaskan kondisi unit yang tidak memenuhi syarat retur.',
+                    })
+                    ->visible(fn (DealerReturn $record, Get $get): bool => $record->requiresInspectionNote($get('resolution')))
+                    ->validationMessages(['required' => ':attribute wajib diisi.'])
                     ->readOnly(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
                     ->rows(2)->maxLength(1000)->required(),
                 FileUpload::make('photo')->label('Foto hasil pemeriksaan')

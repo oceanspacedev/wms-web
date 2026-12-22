@@ -51,7 +51,9 @@ class DealerReturn extends Model
         'replacement' => 'Diganti dengan unit baru',
         'repair' => 'Perbaikan unit',
         'refund' => 'Pengembalian dana',
-        'credit' => 'Nota kredit',
+        'invoice_adjustment' => 'Balik Nota',
+        'credit' => 'Nota Kredit',
+        'exchange' => 'Tukar Barang',
         'unchanged' => 'Dikembalikan tanpa penggantian',
     ];
 
@@ -60,6 +62,13 @@ class DealerReturn extends Model
     public const INSPECTION_RESULTS = [
         'replacement' => 'Ganti unit baru',
         'unchanged' => 'Kembalikan ke dealer',
+    ];
+
+    private const FRESH_RESULTS = [
+        'invoice_adjustment' => self::RESOLUTIONS['invoice_adjustment'],
+        'credit' => self::RESOLUTIONS['credit'],
+        'exchange' => self::RESOLUTIONS['exchange'],
+        'unchanged' => 'Kembalikan ke Dealer',
     ];
 
     public const PROGRESS = [
@@ -85,7 +94,7 @@ class DealerReturn extends Model
         'ineligible' => 'Tidak layak diretur',
     ];
 
-    private const ELIGIBLE_RESOLUTIONS = ['replacement', 'repair', 'refund', 'credit'];
+    private const ELIGIBLE_RESOLUTIONS = ['replacement', 'repair', 'refund', 'credit', 'invoice_adjustment', 'exchange'];
 
     public const PHOTOS = ['receipt' => 'Faktur pembelian', 'label' => 'Label IMEI dus', 'front' => 'Unit tampak depan', 'back' => 'Unit tampak belakang', 'accessories' => 'Kelengkapan unit', 'damage' => 'Detail kerusakan', 'sale' => 'Nota konsumen'];
 
@@ -144,6 +153,11 @@ class DealerReturn extends Model
         return $this->form_fields ?? (new DealerReturnCategory(['code' => $this->category]))->formFields();
     }
 
+    public function localPhone(): string
+    {
+        return preg_replace('/^\+?628/', '08', $this->phone);
+    }
+
     public function unitName(): string
     {
         return trim($this->brand.' '.$this->product) ?: '—';
@@ -182,6 +196,44 @@ class DealerReturn extends Model
         };
     }
 
+    public function isFreshReturn(): bool
+    {
+        return $this->category === 'FRESH';
+    }
+
+    public function approvalNotice(): string
+    {
+        return $this->isFreshReturn()
+            ? 'Persetujuan ini hanya untuk pengiriman unit. Kami akan menginformasikan hasil Retur Fresh setelah memeriksa kondisi unit, dus, dan segel di depo.'
+            : self::APPROVAL_NOTICE;
+    }
+
+    /** @return array<string, string> */
+    public function inspectionResults(): array
+    {
+        return $this->isFreshReturn() ? self::FRESH_RESULTS : self::INSPECTION_RESULTS;
+    }
+
+    public function requiresInspectionNote(?string $resolution): bool
+    {
+        return $resolution === 'unchanged' || ($this->isFreshReturn() && filled($resolution));
+    }
+
+    public function freshSettlementMessage(): ?string
+    {
+        if (! $this->isFreshReturn()) {
+            return null;
+        }
+
+        return match ($this->resolution) {
+            'invoice_adjustment' => 'Nilai unit yang diretur akan diperhitungkan sebagai pengurang tagihan pada faktur pembelian terkait.',
+            'credit' => 'Nilai unit yang diretur akan dicatat sebagai saldo kredit untuk pembelian Anda berikutnya.',
+            'exchange' => 'Unit yang diretur akan ditukar dengan barang lain sesuai keterangan admin.',
+            'unchanged' => 'Unit belum memenuhi syarat Retur Fresh dan akan dikembalikan kepada Anda tanpa penggantian.',
+            default => null,
+        };
+    }
+
     public function inspectionReason(): ?string
     {
         return collect($this->history)
@@ -200,8 +252,9 @@ class DealerReturn extends Model
             ? $this->exists && match ($this->status) {
                 'pending', 'revision' => isset(self::DECISIONS[$status]),
                 'approved' => $status === 'awaiting_inspection',
-                'awaiting_inspection' => $status === 'completed' && isset(self::INSPECTION_RESULTS[$this->resolution])
-                    && ($this->resolution === 'replacement' || (filled($note) && filled($this->evidence['inspection'] ?? null))),
+                'awaiting_inspection' => $status === 'completed' && isset($this->inspectionResults()[$this->resolution])
+                    && (! $this->requiresInspectionNote($this->resolution) || filled($note))
+                    && ($this->resolution !== 'unchanged' || filled($this->evidence['inspection'] ?? null)),
                 default => false,
             }
         : $status === 'pending' && (! $this->exists || $this->status === 'revision');

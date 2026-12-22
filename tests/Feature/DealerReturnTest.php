@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
+use OpenSpout\Reader\XLSX\Reader;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -155,6 +156,22 @@ class DealerReturnTest extends TestCase
             ->assertSee('Silakan kirim unit ke alamat retur yang diberikan admin.')->assertSee('Ajukan retur baru');
         $this->post($url, $this->payload())->assertSessionHasErrors('imei');
         $this->assertDatabaseCount('dealer_returns', 1);
+    }
+
+    public function test_return_table_shows_and_finds_the_contact_submitted_by_the_dealer(): void
+    {
+        Queue::fake([SendDealerReturnWhatsAppJob::class]);
+        $this->post(route('returns.store'), $this->payload())->assertSessionHasNoErrors();
+        $claim = DealerReturn::sole();
+        $other = DealerReturn::factory()->create(['pic' => 'Budi', 'phone' => '081222233334', 'dealer' => 'Dummy Cell']);
+        $this->actingAs($this->admin());
+
+        Livewire::test(ManageDealerReturns::class)
+            ->assertSeeInOrder(['Dealer', 'Nama PIC', 'Produk'])
+            ->assertTableColumnStateSet('pic', 'Ayu', $claim)
+            ->assertSeeInOrder(['Jaya', 'Ayu', '081234567890'])
+            ->searchTable('Ayu')->assertCanSeeTableRecords([$claim])->assertCanNotSeeTableRecords([$other])
+            ->searchTable('081222233334')->assertCanSeeTableRecords([$other])->assertCanNotSeeTableRecords([$claim]);
     }
 
     public function test_staff_can_inspect_evidence_and_the_decision_in_return_dialogs(): void
@@ -490,6 +507,118 @@ class DealerReturnTest extends TestCase
             && ! str_contains(strtolower($request['message']['text']), 'resi'));
     }
 
+    public static function freshResults(): array
+    {
+        return [
+            'balik nota' => ['invoice_adjustment', 'Balik Nota', 'pengurang tagihan', 'Potong tagihan untuk faktur INV-123.'],
+            'nota kredit' => ['credit', 'Nota Kredit', 'saldo kredit', 'Kredit dapat digunakan pada pemesanan bulan depan.'],
+            'tukar barang' => ['exchange', 'Tukar Barang', 'barang lain', 'Tukar ke tipe A36 warna hitam.'],
+            'kembali ke dealer' => ['unchanged', 'Kembalikan ke Dealer', 'tanpa penggantian', 'Segel dus sudah terbuka.'],
+        ];
+    }
+
+    #[DataProvider('freshResults')]
+    public function test_fresh_inspection_sends_the_confirmed_result_and_note_to_the_dealer(string $resolution, string $label, string $message, string $note): void
+    {
+        config(['services.whatsapp_gateway.url' => 'https://wag.test', 'services.whatsapp_gateway.token' => 'testing']);
+        Http::preventStrayRequests();
+        Http::fake(['https://wag.test/api/v1/messages' => Http::response(['ok' => true], 202)]);
+        $claim = DealerReturn::factory()->create(['category' => 'FRESH', 'status' => 'awaiting_inspection']);
+        $this->actingAs($this->admin());
+        $inspect = TestAction::make('inspect')->table($claim);
+        $data = ['resolution' => $resolution, 'reason' => $note];
+        $returned = $resolution === 'unchanged';
+        if ($returned) {
+            $data['photo'] = UploadedFile::fake()->image('segel.jpg');
+        }
+
+        $page = Livewire::test(ManageDealerReturns::class)
+            ->mountAction($inspect)
+            ->assertMountedActionModalSee(['Balik Nota', 'Nota Kredit', 'Tukar Barang', 'Kembalikan ke Dealer'])
+            ->assertMountedActionModalDontSee('Ganti unit baru')
+            ->setActionData($data)->callMountedAction()->assertHasNoErrors()
+            ->assertMountedActionModalSee($returned ? 'Ya, kembalikan unit' : 'Ya, pilih '.$label);
+        Http::assertNothingSent();
+        $this->assertSame('awaiting_inspection', $claim->refresh()->status);
+        $page->callMountedAction(['confirmed' => true])->assertHasNoErrors()->assertSet('mountedActions', []);
+        $this->assertSame('completed', $claim->refresh()->status);
+        $this->assertSame($resolution, $claim->resolution);
+        $this->assertSame($note, $claim->inspectionReason());
+        $this->assertSame($returned, isset($claim->evidence['inspection']));
+        $eligibility = $returned ? 'ineligible' : 'eligible';
+        $this->assertSame($eligibility, $claim->eligibility());
+        Livewire::test(ManageDealerReturns::class)->filterTable('eligibility', $eligibility)
+            ->assertCanSeeTableRecords([$claim])->assertActionHidden($inspect);
+        Http::assertSentCount(1);
+        Http::assertSent(function ($request) use ($claim, $label, $message, $note, $returned): bool {
+            $text = $request['message']['text'];
+
+            return $request['recipient']['value'] === $claim->phone
+                && str_contains($text, $claim->number())
+                && str_contains($text, 'Retur Fresh')
+                && str_contains($text, $label)
+                && str_contains($text, $message)
+                && substr_count($text, $note) === 1
+                && str_contains($text, 'Foto hasil pemeriksaan') === $returned
+                && str_contains($text, route('returns.status', $claim->token))
+                && ! str_contains($text, 'diganti dengan unit baru');
+        });
+        auth()->logout();
+        $this->get(route('returns.status', $claim->token))->assertOk()
+            ->assertSee(['Selesai', $message, $note])->assertDontSee('Diganti dengan unit baru');
+    }
+
+    public function test_fresh_inspection_requires_notes_and_return_photo_and_limits_results_by_category(): void
+    {
+        Queue::fake([SendDealerReturnWhatsAppJob::class]);
+        $admin = $this->admin();
+        $this->actingAs($admin);
+        $claim = DealerReturn::factory()->create(['category' => 'FRESH', 'status' => 'awaiting_inspection']);
+        $inspect = TestAction::make('inspect')->table($claim);
+        Livewire::test(ManageDealerReturns::class)
+            ->callAction($inspect, data: ['resolution' => 'credit', 'reason' => '   '])
+            ->assertHasActionErrors(['reason' => 'required']);
+        Livewire::test(ManageDealerReturns::class)
+            ->callAction($inspect, data: ['resolution' => 'unchanged', 'reason' => 'Segel rusak.'])
+            ->assertHasActionErrors(['photo' => 'required']);
+        $other = DealerReturn::factory()->create(['category' => 'DOA', 'status' => 'awaiting_inspection']);
+        Livewire::test(ManageDealerReturns::class)->mountAction(TestAction::make('inspect')->table($other))
+            ->assertMountedActionModalSee('Ganti unit baru')->assertMountedActionModalDontSee(['Balik Nota', 'Nota Kredit', 'Tukar Barang']);
+
+        $service = app(DealerReturnService::class);
+        foreach (['invoice_adjustment', 'credit', 'exchange'] as $choice) {
+            try {
+                $service->inspect($claim, $admin, $choice);
+                $this->fail('Keterangan wajib untuk '.$choice);
+            } catch (ValidationException $exception) {
+                $this->assertArrayHasKey('reason', $exception->errors());
+            }
+            try {
+                $service->inspect($other, $admin, $choice, 'Tes');
+                $this->fail('Opsi FRESH tidak boleh digunakan untuk DOA.');
+            } catch (ValidationException $exception) {
+                $this->assertArrayHasKey('resolution', $exception->errors());
+            }
+        }
+        $this->assertSame('awaiting_inspection', $claim->refresh()->status);
+        Queue::assertNotPushed(SendDealerReturnWhatsAppJob::class);
+        $this->expectException(ValidationException::class);
+        $service->inspect($claim, $admin, 'replacement', 'Tes');
+    }
+
+    public function test_fresh_approval_explains_inspection_without_promising_a_replacement(): void
+    {
+        config(['services.whatsapp_gateway.url' => 'https://wag.test', 'services.whatsapp_gateway.token' => 'testing']);
+        Http::preventStrayRequests();
+        Http::fake(['https://wag.test/api/v1/messages' => Http::response(['ok' => true], 202)]);
+        $claim = DealerReturn::factory()->create(['category' => 'FRESH']);
+        app(DealerReturnService::class)->review($claim, 'approved', 'Kirim ke depo Bandung.', $this->admin());
+        $this->get(route('returns.status', $claim->token))->assertOk()
+            ->assertSee('kondisi unit, dus, dan segel')->assertDontSee('Keputusan penggantian unit');
+        Http::assertSent(fn ($request): bool => str_contains($request['message']['text'], 'kondisi unit, dus, dan segel')
+            && ! str_contains($request['message']['text'], 'Keputusan penggantian unit'));
+    }
+
     public function test_physical_inspection_returns_the_original_unit_with_a_private_photo_and_completes(): void
     {
         config(['services.whatsapp_gateway.url' => 'https://wag.test', 'services.whatsapp_gateway.token' => 'testing']);
@@ -596,6 +725,91 @@ class DealerReturnTest extends TestCase
         Queue::assertPushed(SendDealerReturnWhatsAppJob::class, 2);
         $this->expectException(AuthorizationException::class);
         $service->inspect($claim, $admin, 'replacement');
+    }
+
+    public function test_result_filter_matches_multiple_results_and_combines_with_category_and_eligibility(): void
+    {
+        $this->actingAs($this->admin());
+        $claims = [];
+        foreach (['invoice_adjustment', 'credit', 'exchange', 'replacement', 'unchanged'] as $resolution) {
+            $claims[$resolution] = DealerReturn::factory()->create([
+                'category' => $resolution === 'replacement' ? 'DOA' : 'FRESH',
+                'status' => 'completed', 'resolution' => $resolution,
+            ]);
+        }
+        $pending = DealerReturn::factory()->create();
+        Livewire::test(ManageDealerReturns::class)
+            ->filterTable('resolution', ['exchange', 'replacement', 'unchanged'])
+            ->assertCanSeeTableRecords([$claims['exchange'], $claims['replacement'], $claims['unchanged']])
+            ->assertCanNotSeeTableRecords([$claims['credit'], $claims['invoice_adjustment'], $pending])
+            ->filterTable('category', 'FRESH')
+            ->filterTable('eligibility', 'eligible')
+            ->assertCanSeeTableRecords([$claims['exchange']])
+            ->assertCanNotSeeTableRecords([$claims['replacement'], $claims['unchanged'], $claims['credit']]);
+    }
+
+    public function test_return_export_includes_all_matching_pages_in_table_order_and_only_the_current_depo(): void
+    {
+        $depo = Depo::factory()->create();
+        $this->actingAs($this->admin($depo->id));
+        $data = [
+            'depo_id' => $depo->id, 'depo_name' => $depo->label(), 'dealer' => 'Toko Cempaka',
+            'category' => 'FRESH', 'status' => 'completed', 'resolution' => 'invoice_adjustment',
+        ];
+        $first = DealerReturn::factory()->create([
+            'imei' => '012345678901234', 'phone' => '081234567890', 'pic' => '=1+1',
+            'history' => [['status' => 'completed', 'note' => 'Kurangi tagihan faktur terkait.']],
+        ] + $data);
+        DealerReturn::factory()->count(10)->create($data);
+        $last = DealerReturn::factory()->create(['resolution' => 'credit'] + $data);
+        DealerReturn::factory()->create(['resolution' => 'exchange'] + $data);
+        DealerReturn::factory()->create(['dealer' => 'Toko Melati'] + $data);
+        DealerReturn::factory()->create(['depo_id' => Depo::factory()->create()->id] + $data);
+
+        $page = Livewire::test(ManageDealerReturns::class)
+            ->filterTable('resolution', ['invoice_adjustment', 'credit'])
+            ->searchTable('Cempaka')->sortTable('id', 'asc')
+            ->callAction('export')
+            ->assertFileDownloaded('Pengajuan Retur '.now()->format('Y-m-d H-i-s').'.xlsx');
+
+        $path = tempnam(sys_get_temp_dir(), 'retur');
+        $reader = new Reader;
+        try {
+            file_put_contents($path, base64_decode($page->effects['download']['content'], true));
+            $reader->open($path);
+            $rows = [];
+            foreach ($reader->getSheetIterator() as $sheet) {
+                foreach ($sheet->getRowIterator() as $row) {
+                    $rows[] = $row->toArray();
+                }
+            }
+        } finally {
+            $reader->close();
+            unlink($path);
+        }
+
+        $headers = array_shift($rows);
+        $this->assertCount(12, $rows);
+        $start = array_combine($headers, $rows[0]);
+        $end = array_combine($headers, last($rows));
+        $this->assertSame($first->number(), $start['No. retur']);
+        $this->assertSame($last->number(), $end['No. retur']);
+        $this->assertSame('=1+1', $start['Nama PIC']);
+        $this->assertSame('081234567890', $start['WhatsApp']);
+        $this->assertSame('012345678901234', $start['IMEI']);
+        $this->assertSame('Selesai', $start['Riwayat']);
+        $this->assertSame('Layak diretur', $start['Status']);
+        $this->assertSame('Balik Nota', $start['Hasil retur']);
+        $this->assertSame('Kurangi tagihan faktur terkait.', $start['Catatan admin']);
+        $this->assertSame('Nota Kredit', $end['Hasil retur']);
+    }
+
+    public function test_return_export_requires_permission_to_view_return_details(): void
+    {
+        $viewer = $this->admin();
+        $viewer->revokePermissionTo('View:DealerReturn');
+        $this->actingAs($viewer);
+        Livewire::test(ManageDealerReturns::class)->assertActionHidden('export');
     }
 
     public function test_admin_table_separates_process_history_from_return_eligibility(): void

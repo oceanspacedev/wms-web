@@ -54,7 +54,7 @@ class WhatsAppMessageBuilder
                 : 'Silakan kirim unit ke alamat retur yang diberikan admin.';
             $lines[] = "Cantumkan nomor retur *{$claim->number()}* pada paket.";
             $lines[] = '';
-            $lines[] = DealerReturn::APPROVAL_NOTICE;
+            $lines[] = $claim->approvalNotice();
         } elseif ($status === 'service') {
             $center = $claim->service_center;
             $lines[] = '*Jangan kirim unit ke depo.*';
@@ -67,6 +67,16 @@ class WhatsAppMessageBuilder
             $lines[] = "https://wa.me/{$center['whatsapp']}";
         } elseif ($status === 'rejected') {
             $lines[] = '*Jangan kirim unit ke depo.*';
+        } elseif ($status === 'completed' && $claim->freshSettlementMessage() !== null) {
+            $lines[] = '';
+            $lines[] = '*Hasil pemeriksaan Retur Fresh*';
+            $lines[] = 'Penyelesaian: *'.$claim->inspectionResults()[$claim->resolution].'*';
+            $lines[] = $claim->freshSettlementMessage();
+            $lines[] = '';
+            $lines[] = ($claim->resolution === 'unchanged' ? 'Alasan pengembalian: ' : 'Keterangan admin: ').($claim->inspectionReason() ?? $note);
+            if (isset($claim->evidence['inspection'])) {
+                $lines[] = 'Foto hasil pemeriksaan bisa Anda lihat di halaman status retur.';
+            }
         } elseif ($status === 'completed') {
             $lines[] = '';
             $lines[] = '*Hasil pemeriksaan fisik*';
