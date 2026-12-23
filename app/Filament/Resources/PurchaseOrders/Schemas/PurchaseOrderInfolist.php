@@ -2,10 +2,10 @@
 
 namespace App\Filament\Resources\PurchaseOrders\Schemas;
 
-use Filament\Infolists\Components\ImageEntry;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\View;
 use Filament\Schemas\Schema;
 
 class PurchaseOrderInfolist
@@ -125,20 +125,8 @@ class PurchaseOrderInfolist
                             ->placeholder('-')
                             ->columnSpanFull(),
 
-                        Grid::make(3)
-                            ->schema([
-                                ImageEntry::make('foto_do')
-                                    ->label('Foto DO')
-                                    ->placeholder('Tidak ada lampiran'),
-
-                                ImageEntry::make('foto_resi')
-                                    ->label('Foto Resi')
-                                    ->placeholder('Tidak ada resi'),
-
-                                ImageEntry::make('foto_penerimaan')
-                                    ->label('Foto Penerimaan')
-                                    ->placeholder('Tidak ada lampiran'),
-                            ]),
+                        View::make('filament.purchase-orders.photos')
+                            ->columnSpanFull(),
                     ]),
             ]);
     }

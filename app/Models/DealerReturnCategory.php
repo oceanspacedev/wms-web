@@ -88,9 +88,23 @@ class DealerReturnCategory extends Model
         return $this->belongsTo(self::class, 'parent_id');
     }
 
+    public function children(): HasMany
+    {
+        return $this->hasMany(self::class, 'parent_id')->orderBy('id');
+    }
+
     public function activeChildren(): HasMany
     {
         return $this->hasMany(self::class, 'parent_id')->where('is_active', true)->orderBy('id');
+    }
+
+    public function dealerReturnsCount(): int
+    {
+        return DealerReturn::query()
+            ->where(fn (Builder $query): Builder => $query
+                ->where('category', $this->code)
+                ->orWhere('subcategory', $this->code))
+            ->count();
     }
 
     public function label(): string

@@ -32,14 +32,16 @@ class TrackingOrderExporter
         'CATATAN', 'DICATAT', 'DETAIL',
     ];
 
-    /** Kolom foto: [huruf kolom => [atribut, folder lama]]. */
+    /** Kolom foto: [huruf kolom => [atribut, folder lama, sisi terpanjang px, kualitas JPEG]]. */
     private const PHOTO_COLUMNS = [
-        'J' => ['foto_nota_sj', 'tracking-orders/nota'],
-        'K' => ['foto_penerima', 'tracking-orders/penerima'],
+        'J' => ['foto_nota_sj', 'tracking-orders/nota', 800, 82],
+        'K' => ['foto_penerima', 'tracking-orders/penerima', 600, 78],
     ];
 
-    /** Sisi terpanjang foto di Excel (piksel). */
-    private const THUMBNAIL_SIZE = 160;
+    /** Ukuran maksimum tampilan foto di dalam sel (piksel) agar tetap rapi & tidak menabrak kolom sebelah. */
+    private const DISPLAY_MAX_WIDTH = 160;
+
+    private const DISPLAY_MAX_HEIGHT = 120;
 
     /** @var list<string> */
     private array $temporaryFiles = [];
@@ -117,8 +119,8 @@ class TrackingOrderExporter
 
         $hasPhoto = false;
 
-        foreach (self::PHOTO_COLUMNS as $column => [$attribute, $directory]) {
-            [$thumbnail, $problem] = $this->thumbnail($order->{$attribute}, $directory);
+        foreach (self::PHOTO_COLUMNS as $column => [$attribute, $directory, $maxSize, $quality]) {
+            [$thumbnail, $width, $height, $problem] = $this->thumbnail($order->{$attribute}, $directory, $maxSize, $quality);
 
             if ($thumbnail === null) {
                 $sheet->setCellValue($column.$row, $problem);
@@ -126,10 +128,14 @@ class TrackingOrderExporter
                 continue;
             }
 
+            $fitScale = min(self::DISPLAY_MAX_WIDTH / max(1, $width), self::DISPLAY_MAX_HEIGHT / max(1, $height));
+            $displayWidth = max(1, (int) round($width * $fitScale));
+            $displayHeight = max(1, (int) round($height * $fitScale));
+
             $drawing = new Drawing;
             $drawing->setName($attribute);
             $drawing->setPath($thumbnail);
-            $drawing->setHeight(self::THUMBNAIL_SIZE * 3 / 4);
+            $drawing->setWidthAndHeight($displayWidth, $displayHeight);
             $drawing->setCoordinates($column.$row);
             $drawing->setOffsetX(4);
             $drawing->setOffsetY(4);
@@ -139,23 +145,23 @@ class TrackingOrderExporter
 
         // Tinggi baris mengikuti foto (poin; 120 px ≈ 90 pt)
         if ($hasPhoto) {
-            $sheet->getRowDimension($row)->setRowHeight(self::THUMBNAIL_SIZE * 3 / 4 * 0.75 + 8);
+            $sheet->getRowDimension($row)->setRowHeight(self::DISPLAY_MAX_HEIGHT * 0.75 + 8);
         }
     }
 
     /**
      * Foto diperkecil ke file JPEG sementara, atau keterangan kenapa foto tidak bisa ditampilkan.
      *
-     * @return array{0: ?string, 1: string} [file thumbnail, keterangan pengganti]
+     * @return array{0: ?string, 1: int, 2: int, 3: string} [file thumbnail, lebar px, tinggi px, keterangan pengganti]
      */
-    private function thumbnail(?string $path, string $directory): array
+    private function thumbnail(?string $path, string $directory, int $maxSize, int $quality): array
     {
         if (blank($path)) {
-            return [null, '-'];
+            return [null, 0, 0, '-'];
         }
 
         if (Str::startsWith($path, ['http://', 'https://'])) {
-            return [null, 'Lihat di link DETAIL'];
+            return [null, 0, 0, 'Lihat di link DETAIL'];
         }
 
         $path = Str::startsWith($path, 'tracking-orders/') ? $path : "{$directory}/{$path}";
@@ -167,24 +173,26 @@ class TrackingOrderExporter
         }
 
         if ($contents === null) {
-            return [null, 'Foto tidak ditemukan'];
+            return [null, 0, 0, 'Foto tidak ditemukan'];
         }
 
         // Format yang tidak dikenal GD (mis. HEIC dari iPhone)
         $image = @imagecreatefromstring($contents);
 
         if ($image === false) {
-            return [null, 'Format foto tidak didukung'];
+            return [null, 0, 0, 'Format foto tidak didukung'];
         }
 
-        $scale = self::THUMBNAIL_SIZE / max(imagesx($image), imagesy($image));
-        $thumbnail = $scale < 1 ? imagescale($image, max(1, (int) round(imagesx($image) * $scale)), max(1, (int) round(imagesy($image) * $scale))) : $image;
+        $scale = $maxSize / max(imagesx($image), imagesy($image));
+        $targetWidth = $scale < 1 ? max(1, (int) round(imagesx($image) * $scale)) : imagesx($image);
+        $targetHeight = $scale < 1 ? max(1, (int) round(imagesy($image) * $scale)) : imagesy($image);
+        $thumbnail = $scale < 1 ? imagescale($image, $targetWidth, $targetHeight) : $image;
         $file = tempnam(sys_get_temp_dir(), 'sj-foto').'.jpg';
 
-        imagejpeg($thumbnail, $file, 80);
+        imagejpeg($thumbnail, $file, $quality);
         $this->temporaryFiles[] = $file;
 
-        return [$file, ''];
+        return [$file, $targetWidth, $targetHeight, ''];
     }
 
     private function date(?CarbonInterface $date): ?float

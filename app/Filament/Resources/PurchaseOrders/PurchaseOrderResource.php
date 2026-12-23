@@ -11,12 +11,15 @@ use App\Filament\Resources\PurchaseOrders\Schemas\PurchaseOrderInfolist;
 use App\Filament\Resources\PurchaseOrders\Tables\PurchaseOrdersTable;
 use App\Models\PurchaseOrder;
 use App\Models\User;
+use App\Support\MediaUrl;
 use BackedEnum;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class PurchaseOrderResource extends Resource
 {
@@ -47,6 +50,37 @@ class PurchaseOrderResource extends Resource
     public static function table(Table $table): Table
     {
         return PurchaseOrdersTable::configure($table);
+    }
+
+    /**
+     * @return array<string, array{label: string, url: ?string}>
+     */
+    public static function photos(PurchaseOrder $record): array
+    {
+        $photos = [];
+
+        foreach (['foto_do' => 'Foto DO', 'foto_resi' => 'Foto Resi', 'foto_penerimaan' => 'Foto Penerimaan'] as $field => $label) {
+            $photos[$field] = [
+                'label' => $label,
+                'url' => MediaUrl::for(self::availablePhoto($record->getAttribute($field))),
+            ];
+        }
+
+        return $photos;
+    }
+
+    private static function availablePhoto(?string $path): ?string
+    {
+        if (blank($path) || Str::startsWith($path, ['http://', 'https://'])) {
+            return $path;
+        }
+
+        $disk = config('filament.default_filesystem_disk');
+        if (config("filesystems.disks.{$disk}.driver") === 'local' && Storage::disk($disk)->missing($path)) {
+            return null;
+        }
+
+        return $path;
     }
 
     public static function getRelations(): array
