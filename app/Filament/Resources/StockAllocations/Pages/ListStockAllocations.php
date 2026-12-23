@@ -27,6 +27,7 @@ class ListStockAllocations extends ListRecords
         return [
             Action::make('upload')
                 ->label('Upload Data Stok')
+                ->icon('heroicon-m-arrow-up-tray')
                 ->visible(fn (): bool => auth()->user()?->can('create', StockAllocation::class) ?? false)
                 ->modalHeading('Hitung Alokasi Stok')
                 ->modalDescription('Upload laporan stok ERP ([XRSTOK02] atau Mast, Items per Gudang): angka laku diambil otomatis dari laporan penjualan terakhir di Laporan Penjualan CSA. File DOS (tab "Data") juga masih bisa.')
