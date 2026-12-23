@@ -284,6 +284,44 @@ class StockReportAllocationTest extends TestCase
         $this->assertFalse($allocation->lines()->whereIn('sku', ['AT-0001', 'AT-0002', 'FG2-01059', 'FG3-00097', 'ACC-20387'])->exists());
     }
 
+    public function test_transfers_can_be_filtered_by_brand(): void
+    {
+        $tecnoName = 'TECNO - HP 4G - CAMON 50 - CN5 8/128 - N - NEBULA TITANIUM';
+        $itelName = 'ITEL - HP 4G - A100C 3/64 - BLACK';
+
+        $this->salesUpload([
+            ['GMBDG', 'FG-TECNO', $tecnoName, 300],
+            ['GMBDG', 'FG-ITEL', $itelName, 300],
+        ]);
+
+        $path = $this->mastItemsPerGudangReport([
+            ['S', 'GMBDG', 'FG-TECNO', $tecnoName, 'TECNO', 10],
+            ['S', 'GMCRB', 'FG-TECNO', $tecnoName, 'TECNO', 100],
+            ['S', 'GMBDG', 'FG-ITEL', $itelName, 'ITEL', 10],
+            ['S', 'GMCRB', 'FG-ITEL', $itelName, 'ITEL', 100],
+        ]);
+
+        try {
+            $allocation = app(StockAllocationService::class)->import($path, 'Stok Brand', 'stok_brand.xlsx', 30, 2, null);
+        } finally {
+            @unlink($path);
+        }
+
+        $tecnoTransfer = $this->transfer($allocation, 'GMCRB', 'GMBDG', 'FG-TECNO');
+        $itelTransfer = $this->transfer($allocation, 'GMCRB', 'GMBDG', 'FG-ITEL');
+
+        $this->actingAsAdmin();
+
+        Livewire::test(TransfersRelationManager::class, ['ownerRecord' => $allocation, 'pageClass' => ViewStockAllocation::class])
+            ->assertCanSeeTableRecords([$tecnoTransfer, $itelTransfer])
+            ->filterTable('brand', 'TECNO')
+            ->assertCanSeeTableRecords([$tecnoTransfer])
+            ->assertCanNotSeeTableRecords([$itelTransfer])
+            ->filterTable('brand', 'ITEL')
+            ->assertCanSeeTableRecords([$itelTransfer])
+            ->assertCanNotSeeTableRecords([$tecnoTransfer]);
+    }
+
     /**
      * Upload penjualan 1–30 Oktober yang sudah diproses: [kode gudang, kode barang, nama barang, qty].
      *
