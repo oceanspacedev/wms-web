@@ -7,6 +7,7 @@ use App\Models\PurchaseOrder;
 use App\Models\User;
 use Database\Seeders\PurchaseOrderSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -55,7 +56,52 @@ class PurchaseOrderTest extends TestCase
         $createResponse->assertStatus(200);
 
         $viewResponse = $this->actingAs($admin)->get("/admin/purchase-orders/{$po->id}");
-        $viewResponse->assertStatus(200);
+        $viewResponse->assertOk()->assertSee(['Tidak ada lampiran', 'Tidak ada resi']);
+    }
+
+    public function test_purchase_order_photos_link_to_their_original_files_in_a_new_tab(): void
+    {
+        $this->seed();
+        $admin = User::where('email', 'admin@example.com')->firstOrFail();
+        config(['filesystems.default' => 'public', 'filament.default_filesystem_disk' => 'public']);
+        $disk = Storage::fake('public');
+        $photos = [
+            'foto_do' => 'purchase-orders/do/document.jpg',
+            'foto_resi' => 'purchase-orders/resi/receipt.jpg',
+            'foto_penerimaan' => 'purchase-orders/penerimaan/delivery.jpg',
+        ];
+        foreach ($photos as $path) {
+            $disk->put($path, 'photo');
+        }
+
+        $order = PurchaseOrder::factory()->create($photos);
+        $detail = $this->actingAs($admin)->get("/admin/purchase-orders/{$order->id}")->assertOk();
+
+        foreach ($photos as $path) {
+            $detail->assertSee('<a href="'.$disk->url($path).'" target="_blank"><img ', false);
+        }
+
+        Livewire::test(ListPurchaseOrders::class)
+            ->assertSeeHtml('<a href="'.$disk->url($order->foto_penerimaan).'" target="_blank"><img ');
+    }
+
+    public function test_private_photos_have_temporary_links_and_missing_files_have_no_link(): void
+    {
+        $this->seed();
+        $admin = User::where('email', 'admin@example.com')->firstOrFail();
+        config(['filesystems.default' => 'local', 'filament.default_filesystem_disk' => 'local']);
+        $disk = Storage::fake('local');
+        $order = PurchaseOrder::factory()->create([
+            'foto_do' => 'purchase-orders/do/document.jpg',
+            'foto_resi' => 'purchase-orders/resi/missing.jpg',
+        ]);
+        $disk->put($order->foto_do, 'photo');
+
+        $this->actingAs($admin)->get("/admin/purchase-orders/{$order->id}")
+            ->assertOk()
+            ->assertSee('href="'.url($order->foto_do).'?expiration=', false)
+            ->assertSee('Tidak ada resi')
+            ->assertDontSee('missing.jpg');
     }
 
     public function test_panel_user_only_sees_their_own_purchase_orders_like_the_mobile_app(): void

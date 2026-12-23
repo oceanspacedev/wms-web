@@ -176,8 +176,51 @@ class DealerReturnCategoryTest extends TestCase
         Livewire::test(ManageDealerReturnCategories::class)
             ->assertCanSeeTableRecords(DealerReturnCategory::all())
             ->assertActionHidden(TestAction::make('edit')->table($this->doa))
+            ->assertActionHidden(TestAction::make('delete')->table($this->doa))
             ->assertActionHidden('create')
             ->assertActionHidden(TestAction::make('addSubcategory')->table($this->doa));
+    }
+
+    public function test_delete_permission_is_separate_and_guards_subcategories_and_used_categories(): void
+    {
+        $unused = DealerReturnCategory::factory()->create(['code' => 'TESTDEL', 'name' => 'Kategori Tes Hapus']);
+        $parent = DealerReturnCategory::factory()->create(['code' => 'TESTPAR', 'name' => 'Induk Tes']);
+        $child = DealerReturnCategory::factory()->create(['code' => 'TESTCHD', 'name' => 'Anak Tes', 'parent_id' => $parent->id, 'is_active' => false]);
+        $used = DealerReturnCategory::factory()->create(['code' => 'TESTUSD', 'name' => 'Dipakai Retur']);
+        DealerReturn::factory()->create(['category' => $used->code]);
+
+        $viewer = User::factory()->create();
+        $viewer->givePermissionTo(['ViewAny:DealerReturnCategory', 'Create:DealerReturnCategory', 'Update:DealerReturnCategory']);
+        $this->actingAs($viewer);
+
+        Livewire::test(ManageDealerReturnCategories::class)
+            ->assertActionVisible('create')
+            ->assertActionVisible(TestAction::make('edit')->table($unused))
+            ->assertActionHidden(TestAction::make('delete')->table($unused));
+
+        $deleter = User::factory()->create();
+        $deleter->givePermissionTo(['ViewAny:DealerReturnCategory', 'Delete:DealerReturnCategory']);
+        $this->actingAs($deleter);
+
+        Livewire::test(ManageDealerReturnCategories::class)
+            ->assertActionHidden('create')
+            ->assertActionHidden(TestAction::make('edit')->table($unused))
+            ->assertActionVisible(TestAction::make('delete')->table($unused))
+            ->callAction(TestAction::make('delete')->table($parent))
+            ->assertNotified('Kategori tidak bisa dihapus')
+            ->callAction(TestAction::make('delete')->table($used))
+            ->assertNotified('Kategori tidak bisa dihapus')
+            ->callAction(TestAction::make('delete')->table($child))
+            ->assertNotified('Kategori dihapus')
+            ->callAction(TestAction::make('delete')->table($parent))
+            ->assertNotified('Kategori dihapus')
+            ->callAction(TestAction::make('delete')->table($unused))
+            ->assertNotified('Kategori dihapus');
+
+        $this->assertDatabaseMissing('dealer_return_categories', ['id' => $child->id]);
+        $this->assertDatabaseMissing('dealer_return_categories', ['id' => $parent->id]);
+        $this->assertDatabaseMissing('dealer_return_categories', ['id' => $unused->id]);
+        $this->assertDatabaseHas('dealer_return_categories', ['id' => $used->id]);
     }
 
     public function test_admin_can_change_only_doa_to_require_two_photos(): void

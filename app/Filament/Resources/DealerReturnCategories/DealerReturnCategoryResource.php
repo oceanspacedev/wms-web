@@ -7,12 +7,14 @@ use App\Models\DealerReturn;
 use App\Models\DealerReturnCategory;
 use BackedEnum;
 use Filament\Actions\Action;
+use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
+use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
@@ -142,6 +144,36 @@ class DealerReturnCategoryResource extends Resource
                     ->modalWidth(Width::FourExtraLarge)->stickyModalFooter()
                     ->modalSubmitActionLabel('Simpan pengaturan')
                     ->successNotificationTitle('Pengaturan retur disimpan'),
+                DeleteAction::make()->label('Hapus')
+                    ->modalHeading(fn (DealerReturnCategory $record): string => 'Hapus '.$record->code.'?')
+                    ->modalDescription(fn (DealerReturnCategory $record): string => 'Kategori '.$record->label().' akan dihapus permanen dari Master Retur.')
+                    ->modalSubmitActionLabel('Hapus')
+                    ->before(function (DeleteAction $action, DealerReturnCategory $record): void {
+                        $childrenCount = $record->children()->count();
+                        if ($childrenCount > 0) {
+                            Notification::make()
+                                ->title('Kategori tidak bisa dihapus')
+                                ->body("Masih ada {$childrenCount} subkategori di bawah {$record->code}. Hapus subkategorinya terlebih dahulu atau nonaktifkan kategori ini.")
+                                ->danger()
+                                ->send();
+
+                            $action->cancel();
+
+                            return;
+                        }
+
+                        $returnsCount = $record->dealerReturnsCount();
+                        if ($returnsCount > 0) {
+                            Notification::make()
+                                ->title('Kategori tidak bisa dihapus')
+                                ->body("Kategori {$record->code} sudah dipakai oleh {$returnsCount} pengajuan retur. Nonaktifkan saja agar riwayat retur tetap rapi.")
+                                ->danger()
+                                ->send();
+
+                            $action->cancel();
+                        }
+                    })
+                    ->successNotificationTitle('Kategori dihapus'),
             ]);
     }
 

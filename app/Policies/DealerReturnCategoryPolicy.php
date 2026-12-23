@@ -24,6 +24,6 @@ class DealerReturnCategoryPolicy
 
     public function delete(User $user, DealerReturnCategory $record): bool
     {
-        return false;
+        return $this->viewAny($user) && $user->can('Delete:DealerReturnCategory');
     }
 }
