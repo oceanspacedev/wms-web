@@ -2,6 +2,8 @@
 
 namespace App\Filament\Resources\PurchaseOrders\Schemas;
 
+use App\Filament\Resources\PurchaseOrders\Tables\PurchaseOrdersTable;
+use App\Models\PurchaseOrder;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
@@ -30,6 +32,14 @@ class PurchaseOrderInfolist
                                     ->copyable()
                                     ->placeholder('-'),
                             ]),
+
+                        TextEntry::make('arsip_status')
+                            ->label('Arsip SCM')
+                            ->state(fn (PurchaseOrder $record): string => $record->arsipStatus())
+                            ->badge()
+                            ->formatStateUsing(fn (string $state): string => PurchaseOrdersTable::ARSIP_STATUS_LABELS[$state])
+                            ->color(fn (string $state): string => PurchaseOrdersTable::ARSIP_STATUS_COLORS[$state])
+                            ->helperText(fn (PurchaseOrder $record): ?string => $record->arsipErrors()),
 
                         Grid::make(2)
                             ->schema([

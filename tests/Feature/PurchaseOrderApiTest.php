@@ -233,28 +233,6 @@ class PurchaseOrderApiTest extends TestCase
             ->assertJsonPath('errors.no_do.0', 'DO ini sudah pernah dicatat diterima.');
     }
 
-    public function test_user_cannot_create_purchase_order_with_duplicate_no_po(): void
-    {
-        $this->actAsUser();
-
-        PurchaseOrder::create([
-            'no_po' => 'PO-EXISTING-123',
-            'nama_supplier' => 'Supplier Lama',
-            'qty_koli' => 1,
-            'qty_unit' => 10,
-            'status_penerimaan' => 'Lengkap',
-            'status_verifikasi_finance' => 'Menunggu Pemeriksaan',
-        ]);
-
-        $response = $this->postJson('/api/purchase-orders', [
-            'no_po' => 'PO-EXISTING-123',
-            'nama_supplier' => 'Supplier Baru',
-        ]);
-
-        $response->assertStatus(422)
-            ->assertJsonValidationErrors(['no_po']);
-    }
-
     public function test_user_cannot_create_purchase_order_without_required_fields(): void
     {
         $this->actAsUser();

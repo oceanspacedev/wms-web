@@ -17,6 +17,11 @@ use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 
 class PurchaseOrderForm
 {
+    /**
+     * Foto yang juga diterima SCM Arsip.
+     */
+    public const PHOTO_TYPES = ['image/jpeg', 'image/png'];
+
     public static function configure(Schema $schema): Schema
     {
         return $schema
@@ -27,10 +32,13 @@ class PurchaseOrderForm
                     ->schema([
                         Grid::make(2)
                             ->schema([
+                                // Setelah PO dipilih dari SCM Arsip, nomornya mengikuti pilihan itu agar tidak beda dengan tujuan fotonya
                                 TextInput::make('no_po')
                                     ->label('Nomor PO')
-                                    ->helperText('Gudang umumnya tidak tahu nomor PO; diisi purchasing/finance saat mencocokkan.')
-                                    ->unique(ignoreRecord: true)
+                                    ->helperText(fn (?PurchaseOrder $record): string => self::isLinkedToArsip($record)
+                                        ? 'Mengikuti PO yang dipilih di SCM Arsip. Ganti lewat tombol Pilih PO.'
+                                        : 'Gudang umumnya tidak tahu nomor PO; diisi purchasing/finance saat mencocokkan.')
+                                    ->disabled(fn (?PurchaseOrder $record): bool => self::isLinkedToArsip($record))
                                     ->maxLength(100)
                                     ->placeholder('Contoh: PO-202609-0001'),
 
@@ -161,7 +169,8 @@ class PurchaseOrderForm
                             ->schema([
                                 FileUpload::make('foto_do')
                                     ->label('Foto DO')
-                                    ->image()
+                                    ->acceptedFileTypes(self::PHOTO_TYPES)
+                                    ->validationMessages(['mimetypes' => 'Foto harus JPG atau PNG.'])
                                     ->directory('purchase-orders/do')
                                     ->getUploadedFileNameForStorageUsing(fn (TemporaryUploadedFile $file, Get $get): string => MediaFileName::make($file, $get('no_do'), 'do'))
                                     ->openable()
@@ -170,7 +179,8 @@ class PurchaseOrderForm
 
                                 FileUpload::make('foto_resi')
                                     ->label('Foto Resi (opsional)')
-                                    ->image()
+                                    ->acceptedFileTypes(self::PHOTO_TYPES)
+                                    ->validationMessages(['mimetypes' => 'Foto harus JPG atau PNG.'])
                                     ->directory('purchase-orders/resi')
                                     ->getUploadedFileNameForStorageUsing(fn (TemporaryUploadedFile $file, Get $get): string => MediaFileName::make($file, $get('no_do'), 'resi'))
                                     ->openable()
@@ -178,7 +188,8 @@ class PurchaseOrderForm
 
                                 FileUpload::make('foto_penerimaan')
                                     ->label('Foto Penerimaan')
-                                    ->image()
+                                    ->acceptedFileTypes(self::PHOTO_TYPES)
+                                    ->validationMessages(['mimetypes' => 'Foto harus JPG atau PNG.'])
                                     ->directory('purchase-orders/penerimaan')
                                     ->getUploadedFileNameForStorageUsing(fn (TemporaryUploadedFile $file, Get $get): string => MediaFileName::make($file, $get('no_do'), 'penerimaan'))
                                     ->openable()
@@ -187,5 +198,10 @@ class PurchaseOrderForm
                             ]),
                     ]),
             ]);
+    }
+
+    private static function isLinkedToArsip(?PurchaseOrder $record): bool
+    {
+        return (bool) $record?->arsipLinks()->exists();
     }
 }
