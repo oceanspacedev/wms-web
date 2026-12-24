@@ -6,6 +6,7 @@ use App\Jobs\VerifyTrackingOrderNotaJob;
 use App\Models\TrackingOrder;
 use App\Models\TrackingOrderRevision;
 use App\Services\NotaOcr\NotaOcrSettings;
+use App\Services\NotaOcr\NotaProviderUnavailable;
 use App\Services\TrackingOrderNotaVerificationService;
 use Filament\Actions\Action;
 use Filament\Actions\BulkAction;
@@ -15,7 +16,7 @@ use Illuminate\Database\Eloquent\Collection;
 
 /**
  * Tombol "Verifikasi Nota": foto nota dibaca ulang AI, kolom yang salah diperbaiki,
- * nilai lama tersimpan di tab Riwayat Perbaikan.
+ * nilai lama tersimpan di tab Verifikasi Nota.
  */
 class VerifyNotaAction
 {
@@ -31,8 +32,23 @@ class VerifyNotaAction
             // Konfirmasi hanya bila sudah pernah dibaca AI: membaca ulang memakai token lagi
             ->requiresConfirmation(fn (TrackingOrder $record): bool => self::alreadyRead($record))
             ->modalDescription('Surat jalan ini sudah pernah dibaca AI. Membaca ulang memakai token lagi.')
-            ->action(function (TrackingOrder $record, $livewire, TrackingOrderNotaVerificationService $service): void {
-                $revision = $service->verify($record, auth()->user());
+            ->action(function (TrackingOrder $record, $livewire, TrackingOrderNotaVerificationService $service, NotaOcrSettings $settings): void {
+                try {
+                    $revision = $service->verify($record, auth()->user());
+                } catch (NotaProviderUnavailable $exception) {
+                    $settings->recordProviderRefusal($exception->getMessage());
+
+                    Notification::make()
+                        ->danger()
+                        ->title('AI sedang tidak bisa dipakai')
+                        ->body($exception->getMessage().' SJ ini tidak diubah dan tetap antre.')
+                        ->persistent()
+                        ->send();
+
+                    return;
+                }
+
+                $settings->clearProviderRefusal();
 
                 self::notify($revision);
 

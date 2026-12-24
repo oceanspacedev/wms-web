@@ -5,14 +5,16 @@ namespace App\Jobs;
 use App\Models\TrackingOrder;
 use App\Models\User;
 use App\Services\NotaOcr\NotaOcrSettings;
+use App\Services\NotaOcr\NotaProviderUnavailable;
 use App\Services\TrackingOrderNotaVerificationService;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Verifikasi satu surat jalan terhadap foto notanya di belakang layar (aksi massal / command).
- * Kegagalan provider AI sudah tercatat sebagai riwayat "Gagal", jadi job tidak perlu diulang.
+ * Masalah foto tercatat sebagai riwayat "Gagal"; provider yang menolak membiarkan SJ tetap antre. Job tidak diulang.
  */
 class VerifyTrackingOrderNotaJob implements ShouldBeUnique, ShouldQueue
 {
@@ -46,6 +48,16 @@ class VerifyTrackingOrderNotaJob implements ShouldBeUnique, ShouldQueue
             return;
         }
 
-        $service->verify($order, $this->userId !== null ? User::query()->find($this->userId) : null);
+        try {
+            $service->verify($order, $this->userId !== null ? User::query()->find($this->userId) : null);
+            $settings->clearProviderRefusal();
+        } catch (NotaProviderUnavailable $exception) {
+            // Surat jalan tetap antre; putaran cron berikutnya mencobanya lagi
+            $settings->recordProviderRefusal($exception->getMessage());
+            Log::warning('Verifikasi nota dilewati: provider AI menolak atau tidak bisa dihubungi', [
+                'tracking_order_id' => $order->id,
+                'error' => $exception->getMessage(),
+            ]);
+        }
     }
 }

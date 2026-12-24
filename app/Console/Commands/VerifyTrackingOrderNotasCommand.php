@@ -6,10 +6,12 @@ use App\Models\TrackingOrder;
 use App\Models\TrackingOrderRevision;
 use App\Services\NotaOcr\NotaExtractor;
 use App\Services\NotaOcr\NotaOcrSettings;
+use App\Services\NotaOcr\NotaProviderUnavailable;
 use App\Services\TrackingOrderNotaVerificationService;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Log;
 
 class VerifyTrackingOrderNotasCommand extends Command
 {
@@ -51,9 +53,7 @@ class VerifyTrackingOrderNotasCommand extends Command
         }
 
         if (! $extractor->isConfigured()) {
-            $this->error('Belum ada API key provider AI. Isi di menu Pengaturan > AI.');
-
-            return self::FAILURE;
+            return $this->providerRefused($settings, new NotaProviderUnavailable('Belum ada API key provider AI. Isi di menu Pengaturan > AI.'));
         }
 
         $ids = $this->option('scheduled') ? $this->scheduledBatch($settings) : $this->selectedIds();
@@ -73,9 +73,20 @@ class VerifyTrackingOrderNotasCommand extends Command
 
         foreach ($ids as $id) {
             $order = TrackingOrder::query()->find($id);
+
             if ($order !== null) {
-                $totals[$service->verify($order)->status]++;
+                try {
+                    $totals[$service->verify($order)->status]++;
+                } catch (NotaProviderUnavailable $exception) {
+                    // Bukan salah fotonya: SJ ini dan sisanya tetap antre untuk putaran berikutnya
+                    $bar->clear();
+
+                    return $this->providerRefused($settings, $exception);
+                }
+
+                $settings->clearProviderRefusal();
             }
+
             $bar->advance();
         }
 
@@ -96,6 +107,24 @@ class VerifyTrackingOrderNotasCommand extends Command
     }
 
     /**
+     * Provider AI menolak atau tidak bisa dihubungi: putaran berhenti tanpa mencatat SJ gagal. Alasannya disimpan
+     * untuk halaman AI dan log; mode cron tetap menunggu interval berikutnya sebelum mencoba lagi.
+     */
+    private function providerRefused(NotaOcrSettings $settings, NotaProviderUnavailable $exception): int
+    {
+        $settings->recordProviderRefusal($exception->getMessage());
+
+        if ($this->option('scheduled')) {
+            $settings->recordRun();
+        }
+
+        Log::warning('Verifikasi nota berhenti: provider AI menolak atau tidak bisa dihubungi', ['error' => $exception->getMessage()]);
+        $this->error('Putaran berhenti, SJ tetap antre. '.$exception->getMessage());
+
+        return self::FAILURE;
+    }
+
+    /**
      * @return Collection<int, int>
      */
     private function selectedIds(): Collection
@@ -111,9 +140,10 @@ class VerifyTrackingOrderNotasCommand extends Command
     }
 
     /**
-     * Satu putaran cron: surat jalan terbaru yang belum diverifikasi dulu, sisanya untuk coba ulang yang gagal karena
-     * AI tidak bisa dihubungi. Foto yang sudah dibaca tapi tidak terbaca / bukan nota tidak dicoba ulang: token sudah
-     * terpakai dan foto yang sama akan memberi hasil yang sama.
+     * Satu putaran cron: surat jalan terbaru yang belum diverifikasi dulu, sisanya untuk coba ulang yang gagal tanpa
+     * hasil bacaan (mis. file foto hilang, jawaban AI rusak), paling banyak maxFailedAttempts kali. Foto yang sudah
+     * dibaca tapi tidak terbaca / bukan nota tidak dicoba ulang: token sudah terpakai dan foto yang sama akan memberi
+     * hasil yang sama. Penolakan provider tidak pernah tercatat gagal, jadi SJ-nya tetap di antrean pertama.
      *
      * @return Collection<int, int>
      */

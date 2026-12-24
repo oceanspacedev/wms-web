@@ -2,12 +2,12 @@
 
 namespace App\Filament\Resources\PurchaseOrders\Tables;
 
+use App\Filament\Resources\Corrections\Actions\CorrectionDeleteActions;
 use App\Filament\Resources\PurchaseOrders\Actions\ArsipPurchaseOrderActions;
 use App\Filament\Resources\PurchaseOrders\PurchaseOrderResource;
 use App\Models\PurchaseOrder;
 use App\Models\PurchaseOrderArsipLink;
 use Filament\Actions\BulkActionGroup;
-use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Tables\Columns\ImageColumn;
@@ -15,7 +15,6 @@ use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Collection;
 
 class PurchaseOrdersTable
 {
@@ -196,8 +195,7 @@ class PurchaseOrdersTable
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
-                    DeleteBulkAction::make()
-                        ->modalDescription(fn (Collection $records): ?string => ArsipPurchaseOrderActions::deleteWarning($records)),
+                    CorrectionDeleteActions::bulk(ArsipPurchaseOrderActions::deleteWarning(...)),
                 ]),
             ]);
     }

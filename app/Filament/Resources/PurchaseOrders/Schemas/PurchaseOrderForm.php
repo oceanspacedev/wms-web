@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\PurchaseOrders\Schemas;
 
+use App\Filament\Resources\Corrections\Schemas\CorrectionReasonSection;
 use App\Models\PurchaseOrder;
 use App\Support\MediaFileName;
 use Filament\Forms\Components\DatePicker;
@@ -175,7 +176,8 @@ class PurchaseOrderForm
                                     ->getUploadedFileNameForStorageUsing(fn (TemporaryUploadedFile $file, Get $get): string => MediaFileName::make($file, $get('no_do'), 'do'))
                                     ->openable()
                                     ->downloadable()
-                                    ->required(),
+                                    // Saat diubah, foto yang sudah ada tapi filenya hilang dari disk tampil kosong: dicek di SavesThroughCorrection
+                                    ->required(fn (?PurchaseOrder $record): bool => blank($record?->foto_do)),
 
                                 FileUpload::make('foto_resi')
                                     ->label('Foto Resi (opsional)')
@@ -194,9 +196,12 @@ class PurchaseOrderForm
                                     ->getUploadedFileNameForStorageUsing(fn (TemporaryUploadedFile $file, Get $get): string => MediaFileName::make($file, $get('no_do'), 'penerimaan'))
                                     ->openable()
                                     ->downloadable()
-                                    ->required(),
+                                    // Saat diubah, foto yang sudah ada tapi filenya hilang dari disk tampil kosong: dicek di SavesThroughCorrection
+                                    ->required(fn (?PurchaseOrder $record): bool => blank($record?->foto_penerimaan)),
                             ]),
                     ]),
+
+                CorrectionReasonSection::make(),
             ]);
     }
 

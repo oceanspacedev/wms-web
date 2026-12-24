@@ -2,12 +2,17 @@
 
 namespace App\Filament\Resources\PurchaseOrders\Actions;
 
+use App\Models\Correction;
 use App\Models\PurchaseOrder;
 use App\Models\PurchaseOrderArsipLink;
+use App\Models\User;
+use App\Services\Corrections\CorrectionRefused;
+use App\Services\Corrections\CorrectionService;
 use App\Services\ScmArsipClient;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Select;
+use Filament\Forms\Components\Textarea;
 use Filament\Notifications\Notification;
 use Filament\Support\Exceptions\Halt;
 use Filament\Support\Icons\Heroicon;
@@ -15,16 +20,17 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
  * Tombol "Pilih PO" dan "Kirim Ulang": menghubungkan penerimaan barang dengan PO di SCM Arsip
- * lalu mengirim fotonya ke sana.
+ * lalu mengirim fotonya ke sana. Pilihan PO disimpan lewat CorrectionService (PurchaseOrder::replaceArsipLinks).
  */
 class ArsipPurchaseOrderActions
 {
+    public const FIRST_CHOICE_REASON = 'Memilih PO di SCM Arsip';
+
     public static function choose(): Action
     {
         return Action::make('chooseArsipPurchaseOrders')
@@ -38,6 +44,8 @@ class ArsipPurchaseOrderActions
             ->fillForm(fn (PurchaseOrder $record): array => [
                 'programs' => $record->arsipLinks()->orderBy('id')->pluck('arsip_program_id')->all(),
                 'opened_with' => self::linkedPrograms($record),
+                // PO pertama tidak perlu persetujuan, jadi alasannya cukup diisikan
+                'reason' => $record->arsipLinks()->exists() ? null : self::FIRST_CHOICE_REASON,
             ])
             ->schema([
                 // PO yang terlihat saat modal dibuka, untuk tahu apakah orang lain mengubahnya sebelum disimpan
@@ -53,17 +61,52 @@ class ArsipPurchaseOrderActions
                     ->searchPrompt('Ketik nomor PO, supplier, atau judul')
                     ->noSearchResultsMessage('PO tidak ditemukan di SCM Arsip')
                     ->helperText('Satu DO bisa membawa beberapa PO. Mengganti PO yang salah ikut memindahkan fotonya di SCM Arsip.'),
+                Textarea::make('reason')
+                    ->label('Alasan')
+                    ->required()
+                    ->minLength(CorrectionService::REASON_MIN)
+                    ->maxLength(CorrectionService::REASON_MAX)
+                    ->rows(2)
+                    ->placeholder('Contoh: PO yang dipilih sebelumnya salah badan usaha')
+                    ->helperText('Mengganti PO yang sudah dipilih perlu disetujui dulu. Tercatat di tab Riwayat Perubahan.'),
             ])
             ->action(function (PurchaseOrder $record, array $data): void {
                 if ((string) ($data['opened_with'] ?? '') !== self::linkedPrograms($record)) {
                     self::stop('PO sudah diubah orang lain', 'Tutup lalu buka lagi Pilih PO untuk melihat PO terbaru.');
                 }
 
-                $hasNewPurchaseOrder = self::save($record, array_map('strval', $data['programs'] ?? []));
+                $added = array_diff(array_map('strval', $data['programs'] ?? []), $record->arsipLinks()->pluck('arsip_program_id')->all());
+
+                try {
+                    $correction = app(CorrectionService::class)->submit(
+                        $record,
+                        self::user(),
+                        Correction::CHANNEL_PANEL,
+                        $data['reason'] ?? null,
+                        ['arsip_program_id' => self::chosen($record, array_map('strval', $data['programs'] ?? []))],
+                    );
+                } catch (CorrectionRefused $refused) {
+                    self::stop('PO belum disimpan', $refused->getMessage());
+                }
+
+                // Halaman Lihat memakai record yang sama: tanpa ini status lama tetap tampil sampai dimuat ulang
+                $record->unsetRelation('arsipLinks');
+                $record->refresh();
+
+                if ($correction->isPending()) {
+                    Notification::make()
+                        ->title('Perubahan PO dikirim. Menunggu persetujuan.')
+                        ->body('Menunggu '.$correction->currentStep()?->label.'. PO belum berubah sampai disetujui.')
+                        ->warning()
+                        ->persistent()
+                        ->send();
+
+                    return;
+                }
 
                 Notification::make()
                     ->title('PO disimpan')
-                    ->body($hasNewPurchaseOrder ? 'Foto sedang dikirim ke SCM Arsip di belakang layar.' : null)
+                    ->body($added !== [] ? 'Foto sedang dikirim ke SCM Arsip di belakang layar.' : null)
                     ->success()
                     ->send();
             });
@@ -114,71 +157,30 @@ class ArsipPurchaseOrderActions
     }
 
     /**
-     * Samakan tautan dengan PO yang dipilih. Tautan yang dilepas dipakai ulang untuk PO yang baru dipilih
-     * (uuid tetap, SCM Arsip memindahkan dokumennya). Tautan yang fotonya sudah terkirim tidak bisa dilepas
-     * begitu saja karena WMS tidak bisa menghapus dokumen di SCM Arsip.
+     * PO pilihan beserta nomornya: dari hasil pencarian yang diingat, atau dari tautan yang sudah ada.
      *
      * @param  list<string>  $programIds
-     * @return bool Ada PO baru, jadi fotonya dikirim
+     * @return list<array{program_id: string, no_po: ?string}>
      */
-    private static function save(PurchaseOrder $record, array $programIds): bool
+    private static function chosen(PurchaseOrder $record, array $programIds): array
     {
-        $programIds = array_values(array_unique(array_filter($programIds, filled(...))));
-        $links = $record->arsipLinks()->orderBy('id')->get();
-        $added = array_values(array_diff($programIds, $links->pluck('arsip_program_id')->all()));
-        // Yang sudah terkirim dipasangkan lebih dulu dengan PO baru, supaya diganti, bukan ditolak
-        $released = $links->whereNotIn('arsip_program_id', $programIds)
-            ->sortByDesc(fn (PurchaseOrderArsipLink $link): bool => $link->wasSent())
-            ->values();
+        $links = $record->arsipLinks()->get()->keyBy('arsip_program_id');
 
-        $chosen = collect($added)->mapWithKeys(fn (string $programId): array => [$programId => Cache::get(self::cacheKey($programId))]);
+        return collect($programIds)
+            ->filter(fn (string $programId): bool => filled($programId))
+            ->unique()
+            ->map(function (string $programId) use ($links): array {
+                $row = Cache::get(self::cacheKey($programId));
+                $link = $links->get($programId);
 
-        if ($chosen->contains(null)) {
-            self::stop('PO tidak ditemukan', 'Cari ulang PO-nya lalu simpan lagi.');
-        }
-
-        $stillSent = $released->slice(count($added))->filter(fn (PurchaseOrderArsipLink $link): bool => $link->wasSent());
-
-        if ($stillSent->isNotEmpty()) {
-            self::stop(
-                'PO tidak bisa dilepas',
-                'Fotonya sudah ada di SCM Arsip ('.$stillSent->map(fn (PurchaseOrderArsipLink $link): string => $link->po_sj_number ?: $link->arsip_program_id)->implode(', ')
-                    .') dan tidak bisa dihapus dari WMS. Ganti dengan PO yang benar, atau minta tim SCM menghapusnya di SCM Arsip.',
-            );
-        }
-
-        DB::transaction(function () use ($record, $released, $added, $chosen, $programIds): void {
-            foreach ($released as $index => $link) {
-                $programId = $added[$index] ?? null;
-
-                if ($programId === null) {
-                    $link->delete();
-
-                    continue;
+                if (! is_array($row) && $link === null) {
+                    self::stop('PO tidak ditemukan', 'Cari ulang PO-nya lalu simpan lagi.');
                 }
 
-                $link->update(['arsip_program_id' => $programId, 'po_sj_number' => $chosen[$programId]['no_po']]);
-                $link->queueSending();
-            }
-
-            foreach (array_slice($added, $released->count()) as $programId) {
-                $record->arsipLinks()->create(['arsip_program_id' => $programId, 'po_sj_number' => $chosen[$programId]['no_po']])->queueSending();
-            }
-
-            $numbers = $record->arsipLinks()->get()
-                ->sortBy(fn (PurchaseOrderArsipLink $link): int => (int) array_search($link->arsip_program_id, $programIds, true))
-                ->map(fn (PurchaseOrderArsipLink $link): ?string => $link->po_sj_number)
-                ->filter(fn (?string $number): bool => filled($number));
-
-            if ($numbers->isNotEmpty()) {
-                $record->update(['no_po' => $numbers->implode(', ')]);
-            }
-        });
-
-        // Halaman Lihat memakai record yang sama: tanpa ini status lama tetap tampil sampai dimuat ulang
-        $record->unsetRelation('arsipLinks');
-
-        return $added !== [];
+                return ['program_id' => $programId, 'no_po' => is_array($row) ? $row['no_po'] : $link->po_sj_number];
+            })
+            ->values()
+            ->all();
     }
 
     /**
@@ -246,6 +248,12 @@ class ArsipPurchaseOrderActions
     private static function cacheKey(string $programId): string
     {
         return 'scm-arsip:purchase-order:'.$programId;
+    }
+
+    private static function user(): User
+    {
+        /** @var User */
+        return auth()->user();
     }
 
     private static function stop(string $title, string $body): never

@@ -207,6 +207,29 @@ class NotaOcrSettings
         $this->set('last_run_at', now()->toDateTimeString());
     }
 
+    /** Provider AI menolak atau tidak bisa dihubungi: alasannya tampil di halaman AI sampai ada bacaan yang berhasil. */
+    public function recordProviderRefusal(string $message): void
+    {
+        $this->set('provider_refusal', json_encode(['message' => $message, 'at' => now()->toDateTimeString()], JSON_UNESCAPED_UNICODE));
+    }
+
+    public function clearProviderRefusal(): void
+    {
+        if ($this->get('provider_refusal') !== null) {
+            $this->set('provider_refusal', null);
+        }
+    }
+
+    /**
+     * @return array{message: string, at: string}|null
+     */
+    public function lastProviderRefusal(): ?array
+    {
+        $refusal = json_decode((string) $this->get('provider_refusal'), true);
+
+        return is_array($refusal) && isset($refusal['message'], $refusal['at']) ? $refusal : null;
+    }
+
     /** Sudah waktunya cron jalan lagi sesuai interval. */
     public function isDue(): bool
     {

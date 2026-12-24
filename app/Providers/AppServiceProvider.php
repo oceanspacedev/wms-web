@@ -4,6 +4,9 @@ namespace App\Providers;
 
 use App\Filament\Resources\CsaShipments\Pages\ListCsaShipments;
 use App\Filament\Resources\CsaShipments\Tables\DataPengirimanTable;
+use App\Models\Correction;
+use App\Models\PurchaseOrder;
+use App\Models\TrackingOrder;
 use App\Services\DealerAliasRegistry;
 use App\Services\NotaOcr\ClaudeNotaExtractor;
 use App\Services\NotaOcr\GeminiNotaExtractor;
@@ -13,6 +16,7 @@ use Filament\Support\Facades\FilamentView;
 use Filament\Tables\Columns\Column;
 use Filament\Tables\View\TablesRenderHook;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
@@ -52,6 +56,12 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // Riwayat perbaikan menyimpan jenis data sebagai nama pendek, bukan nama kelas
+        Relation::morphMap([
+            Correction::TYPE_TRACKING_ORDER => TrackingOrder::class,
+            Correction::TYPE_PURCHASE_ORDER => PurchaseOrder::class,
+        ]);
+
         RateLimiter::for('api-login', function (Request $request): Limit {
             $login = Str::lower($request->string('login')->toString().'|'.$request->string('whatsapp_number')->toString());
 

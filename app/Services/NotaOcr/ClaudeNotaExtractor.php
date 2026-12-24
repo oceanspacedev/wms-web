@@ -101,16 +101,19 @@ class ClaudeNotaExtractor implements NotaExtractor
 
     /**
      * Pesan yang bisa dibaca admin: "Claude (401): invalid x-api-key", bukan judul exception SDK beserta body JSON-nya.
+     * Penolakan provider dan koneksi putus jadi NotaProviderUnavailable; selebihnya masalah foto yang dikirim.
      */
     private function failure(AnthropicException $exception): NotaExtractionException
     {
         if ($exception instanceof APIStatusException) {
-            $reason = $exception->getAPIMessage() ?? 'permintaan ditolak';
+            $message = "Claude ({$exception->status}): ".($exception->getAPIMessage() ?? 'permintaan ditolak');
 
-            return new NotaExtractionException("Claude ({$exception->status}): {$reason}", previous: $exception);
+            return NotaProviderUnavailable::isProviderStatus((int) $exception->status)
+                ? new NotaProviderUnavailable($message, previous: $exception)
+                : new NotaExtractionException($message, previous: $exception);
         }
 
-        return new NotaExtractionException('Claude tidak bisa dihubungi. Periksa koneksi server ke api.anthropic.com.', previous: $exception);
+        return new NotaProviderUnavailable('Claude tidak bisa dihubungi. Periksa koneksi server ke api.anthropic.com.', previous: $exception);
     }
 
     private function client(): Client
