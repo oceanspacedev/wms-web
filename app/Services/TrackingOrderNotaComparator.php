@@ -46,6 +46,8 @@ class TrackingOrderNotaComparator
 
     private const REASON_KEPT_DATE = 'Tanggal di foto kabur; isian kurir sesuai tanggal pengiriman, jadi dipertahankan';
 
+    private const REASON_PERSON_CORRECTED = 'Sudah diperbaiki orang (lihat Riwayat Perubahan) dan beda dengan foto; tidak ditimpa AI, perlu dicek';
+
     /** Hasil keputusan per kolom: isi foto dipakai. */
     public const APPLY = 'apply';
 
@@ -70,9 +72,10 @@ class TrackingOrderNotaComparator
      * Bandingkan isian kurir dengan bacaan foto, kolom demi kolom. Tiap kolom yang terbaca menghasilkan satu
      * keputusan (APPLY, KEEP, atau REVIEW) beserta catatan perubahannya untuk riwayat.
      *
+     * @param  list<string>  $personCorrected  kolom yang sudah diperbaiki orang: tidak pernah APPLY, paling jauh REVIEW
      * @return array<string, array{outcome: string, change: array{field: string, label: string, old: mixed, new: mixed, old_display: string, new_display: string, read: ?string, confidence: string, applied: bool, reason: string}}>
      */
-    public function compare(TrackingOrder $order, NotaExtraction $extraction): array
+    public function compare(TrackingOrder $order, NotaExtraction $extraction, array $personCorrected = []): array
     {
         $shipments = $this->shipmentsFor($order, $extraction);
         // Pasangan di Data Pengiriman dicari dengan No SJ & badan usaha yang berlaku setelah perbaikan kolom itu
@@ -92,6 +95,10 @@ class TrackingOrderNotaComparator
             [$outcome, $reason, $value] = $this->sameValue($field, $current, $value)
                 ? [self::KEEP, self::REASON_SAME, $value]
                 : $this->decide($order, $field, $current, $value, $confidence, $extraction, $eligible, $pair);
+
+            if ($outcome === self::APPLY && in_array($field, $personCorrected, true)) {
+                [$outcome, $reason] = [self::REVIEW, self::REASON_PERSON_CORRECTED];
+            }
 
             $outcomes[$field] = [
                 'outcome' => $outcome,

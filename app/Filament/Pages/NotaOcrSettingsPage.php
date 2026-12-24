@@ -155,7 +155,7 @@ class NotaOcrSettingsPage extends Page
                                     ->required(),
                                 TextInput::make('max_failed_attempts')
                                     ->label('Coba ulang')
-                                    ->helperText('Hanya bila AI tidak bisa dihubungi.')
+                                    ->helperText('Untuk foto yang gagal diproses tanpa hasil bacaan. AI yang menolak atau tidak bisa dihubungi tidak dihitung: putaran berhenti dan SJ tetap antre.')
                                     ->numeric()
                                     ->minValue(1)
                                     ->maxValue(10)

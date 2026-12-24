@@ -160,13 +160,13 @@ class PurchaseOrderApiController extends Controller
 
     #[Endpoint(
         title: 'Detail penerimaan purchase order by ID',
-        description: 'Mengembalikan satu PurchaseOrderResource. Dipakai aplikasi karena no_po bisa masih kosong.',
+        description: 'Mengembalikan satu PurchaseOrderResource beserta arsip_purchase_orders dan `correction` (boleh diperbaiki, kolom yang perlu persetujuan, penyetuju, perbaikan yang menunggu, riwayat). Dipakai aplikasi karena no_po bisa masih kosong.',
     )]
     public function show(Request $request, PurchaseOrder $purchaseOrder): PurchaseOrderResource
     {
         abort_unless($purchaseOrder->isVisibleTo($request->user()), 404);
 
-        return new PurchaseOrderResource($purchaseOrder);
+        return (new PurchaseOrderResource($purchaseOrder))->withCorrection($request->user());
     }
 
     #[Endpoint(

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Correction;
 use App\Models\DealerReturn;
 use App\Models\User;
 use RuntimeException;
@@ -59,6 +60,33 @@ class WhatsAppNotificationService
 
         if (! $this->gateway->send($target, $this->messages->accountActivatedMessage($user, $password))) {
             throw new RuntimeException('Gagal mengirim notifikasi WhatsApp akun aktif.');
+        }
+    }
+
+    /**
+     * Perbaikan menunggu keputusan penerima pesan ini.
+     */
+    public function sendCorrectionTurn(string $target, Correction $correction, string $url): void
+    {
+        $this->sendOrFail($target, $this->messages->correctionTurnMessage($correction, $url), 'Gagal mengirim WhatsApp perbaikan yang menunggu persetujuan.');
+    }
+
+    /**
+     * Keputusan akhir untuk pengaju perbaikan.
+     */
+    public function sendCorrectionDecided(string $target, Correction $correction): void
+    {
+        $this->sendOrFail($target, $this->messages->correctionDecidedMessage($correction), 'Gagal mengirim WhatsApp keputusan perbaikan.');
+    }
+
+    private function sendOrFail(string $target, string $message, string $failure): void
+    {
+        if (app()->environment('testing') && blank(config('services.whatsapp_gateway.token'))) {
+            return;
+        }
+
+        if (! $this->gateway->send($target, $message)) {
+            throw new RuntimeException($failure);
         }
     }
 }

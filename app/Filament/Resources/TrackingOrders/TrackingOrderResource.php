@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\TrackingOrders;
 
+use App\Filament\Resources\Corrections\RelationManagers\CorrectionHistoryRelationManager;
 use App\Filament\Resources\TrackingOrders\Pages\CreateTrackingOrder;
 use App\Filament\Resources\TrackingOrders\Pages\EditTrackingOrder;
 use App\Filament\Resources\TrackingOrders\Pages\ListTrackingOrders;
@@ -47,6 +48,7 @@ class TrackingOrderResource extends Resource
     public static function getRelations(): array
     {
         return [
+            CorrectionHistoryRelationManager::class,
             RevisionsRelationManager::class,
         ];
     }

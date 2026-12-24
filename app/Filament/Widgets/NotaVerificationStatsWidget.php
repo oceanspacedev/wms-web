@@ -34,14 +34,22 @@ class NotaVerificationStatsWidget extends StatsOverviewWidget
     {
         $withPhoto = TrackingOrder::query()->withNotaPhoto();
         $user = auth()->user();
-        $lastRunAt = app(NotaOcrSettings::class)->lastRunAt();
+        $settings = app(NotaOcrSettings::class);
+        $lastRunAt = $settings->lastRunAt();
+        $refusal = $settings->lastProviderRefusal();
         $toCheck = $user instanceof User
             ? TrackingOrder::query()->visibleTo($user)->where('nota_verification_status', TrackingOrderRevision::STATUS_NEEDS_REVIEW)->count()
             : 0;
 
         return [
             Stat::make('Antre', number_format(TrackingOrder::query()->awaitingNotaVerification()->count(), 0, ',', '.'))
-                ->description($lastRunAt ? 'Putaran otomatis terakhir '.Carbon::parse($lastRunAt)->locale('id')->diffForHumans() : 'Belum dibaca AI')
+                // Provider yang menolak menghentikan antrean, jadi alasannya lebih penting dari waktu putaran
+                ->description(match (true) {
+                    $refusal !== null => 'AI menolak '.Carbon::parse($refusal['at'])->locale('id')->diffForHumans().': '.str($refusal['message'])->limit(120),
+                    $lastRunAt !== null => 'Putaran otomatis terakhir '.Carbon::parse($lastRunAt)->locale('id')->diffForHumans(),
+                    default => 'Belum dibaca AI',
+                })
+                ->color($refusal !== null ? 'danger' : null)
                 ->icon(Heroicon::OutlinedQueueList),
             Stat::make('Perlu dicek', number_format($toCheck, 0, ',', '.'))
                 ->description('Buka daftar surat jalan')

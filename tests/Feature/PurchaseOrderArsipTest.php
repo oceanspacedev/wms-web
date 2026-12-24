@@ -447,7 +447,7 @@ class PurchaseOrderArsipTest extends TestCase
         $component = Livewire::test(ListPurchaseOrders::class)
             ->mountAction(TestAction::make('chooseArsipPurchaseOrders')->table($order));
         $this->openPoDropdown($component);
-        $component->setActionData(['programs' => ['7001']])
+        $component->setActionData(['programs' => ['7001'], 'reason' => 'PO sebelumnya salah pilih'])
             ->callMountedAction()
             ->assertHasNoActionErrors();
 
@@ -467,13 +467,13 @@ class PurchaseOrderArsipTest extends TestCase
         $unsent = PurchaseOrderArsipLink::factory()->failed()->create(['purchase_order_id' => $order->id]);
 
         Livewire::test(ListPurchaseOrders::class)
-            ->callAction(TestAction::make('chooseArsipPurchaseOrders')->table($order), data: ['programs' => []])
-            ->assertNotified('PO tidak bisa dilepas');
+            ->callAction(TestAction::make('chooseArsipPurchaseOrders')->table($order), data: ['programs' => [], 'reason' => 'PO tidak jadi dipakai'])
+            ->assertNotified('PO belum disimpan');
 
         $this->assertSame(2, $order->arsipLinks()->count());
 
         Livewire::test(ListPurchaseOrders::class)
-            ->callAction(TestAction::make('chooseArsipPurchaseOrders')->table($order), data: ['programs' => [$sent->arsip_program_id]])
+            ->callAction(TestAction::make('chooseArsipPurchaseOrders')->table($order), data: ['programs' => [$sent->arsip_program_id], 'reason' => 'PO kedua tidak terkait DO ini'])
             ->assertHasNoActionErrors();
 
         $this->assertSame([$sent->id], $order->arsipLinks()->pluck('id')->all());
@@ -535,14 +535,14 @@ class PurchaseOrderArsipTest extends TestCase
         $order = $link->purchaseOrder;
 
         Livewire::test(EditPurchaseOrder::class, ['record' => $order->getRouteKey()])
-            ->fillForm(['catatan_gudang' => 'Segel utuh'])
+            ->fillForm(['catatan_gudang' => 'Segel utuh', 'correction_reason' => 'Catatan gudang terlewat'])
             ->call('save')
             ->assertHasNoFormErrors();
 
         Queue::assertNothingPushed();
 
         Livewire::test(EditPurchaseOrder::class, ['record' => $order->getRouteKey()])
-            ->fillForm(['foto_do' => [UploadedFile::fake()->image('do-baru.jpg')]])
+            ->fillForm(['foto_do' => [UploadedFile::fake()->image('do-baru.jpg')], 'correction_reason' => 'Foto DO sebelumnya buram'])
             ->call('save')
             ->assertHasNoFormErrors();
 
@@ -559,7 +559,7 @@ class PurchaseOrderArsipTest extends TestCase
         $link->update(['status' => PurchaseOrderArsipLink::STATUS_SENT, 'sent_at' => now()]);
 
         Livewire::test(EditPurchaseOrder::class, ['record' => $link->purchaseOrder->getRouteKey()])
-            ->fillForm(['no_do' => 'TMI2612/00917'])
+            ->fillForm(['no_do' => 'TMI2612/00917', 'correction_reason' => 'No. DO salah ketik'])
             ->call('save')
             ->assertHasNoFormErrors()
             ->assertNotNotified('Foto DO lama masih ada di SCM Arsip');
@@ -683,7 +683,7 @@ class PurchaseOrderArsipTest extends TestCase
 
         Livewire::test(EditPurchaseOrder::class, ['record' => $unlinked->getRouteKey()])
             ->assertFormFieldEnabled('no_po')
-            ->fillForm(['no_po' => '2612000261'])
+            ->fillForm(['no_po' => '2612000261', 'correction_reason' => 'Nomor PO dari purchasing'])
             ->call('save')
             ->assertHasNoFormErrors();
 
@@ -699,7 +699,7 @@ class PurchaseOrderArsipTest extends TestCase
         $order = $link->purchaseOrder;
 
         Livewire::test(EditPurchaseOrder::class, ['record' => $order->getRouteKey()])
-            ->fillForm(['foto_resi' => null])
+            ->fillForm(['foto_resi' => null, 'correction_reason' => 'Foto resi salah unggah'])
             ->call('save')
             ->assertHasNoFormErrors()
             ->assertNotified('Foto Resi lama masih ada di SCM Arsip');

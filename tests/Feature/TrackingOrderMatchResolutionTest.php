@@ -80,7 +80,7 @@ class TrackingOrderMatchResolutionTest extends TestCase
             ->test(ListTrackingOrders::class)
             ->set('activeTab', 'perlu_ditindak')
             ->assertActionHidden(TestAction::make('linkShipments')->table($order))
-            ->callAction(TestAction::make('fixNoSj')->table($order), data: ['no_sj' => 'SJ 2610000200', 'badan_usaha_id' => null])
+            ->callAction(TestAction::make('fixNoSj')->table($order), data: ['no_sj' => 'SJ 2610000200', 'badan_usaha_id' => null, 'reason' => 'Salah ketik, sesuai foto nota'])
             ->assertHasNoFormErrors();
 
         $order->refresh();

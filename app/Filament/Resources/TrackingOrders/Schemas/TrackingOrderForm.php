@@ -2,7 +2,7 @@
 
 namespace App\Filament\Resources\TrackingOrders\Schemas;
 
-use App\Models\BadanUsaha;
+use App\Filament\Resources\Corrections\Schemas\CorrectionReasonSection;
 use App\Models\Depo;
 use App\Models\TrackingOrder;
 use App\Models\TrackingOrderRevision;
@@ -50,14 +50,9 @@ class TrackingOrderForm
                             ->label('Badan Usaha')
                             ->placeholder('Otomatis dari data pengiriman')
                             ->relationship('badanUsaha', 'nama', fn (Builder $query, ?TrackingOrder $record): Builder => $query->where(fn (Builder $q) => $q->where('is_active', true)->orWhere('id', $record?->badan_usaha_id)))
-                            // Diganti di form: asalnya jadi isian admin, termasuk menggantikan hasil tebakan
-                            ->saveRelationshipsUsing(function (TrackingOrder $record, mixed $state): void {
-                                $badanUsahaId = filled($state) ? (int) $state : null;
-
-                                if ($badanUsahaId !== $record->badan_usaha_id) {
-                                    $record->fill(['badan_usaha_id' => $badanUsahaId, 'badan_usaha_source' => $badanUsahaId !== null ? BadanUsaha::SOURCE_ADMIN : null])->save();
-                                }
-                            })
+                            // Disimpan bersama kolom lain: saat dibuat lewat data form, saat diubah lewat CorrectionService
+                            // (asalnya jadi isian admin, termasuk menggantikan hasil tebakan)
+                            ->saveRelationshipsUsing(static function (): void {})
                             ->searchable(['nama', 'kode'])
                             ->preload()
                             ->columnSpanFull(),
@@ -158,6 +153,8 @@ class TrackingOrderForm
                             ->columnSpanFull()
                             ->placeholder('Contoh: 4 koli, diterima lengkap'),
                     ]),
+
+                CorrectionReasonSection::make(),
             ]);
     }
 
