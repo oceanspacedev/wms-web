@@ -50,6 +50,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::get('/tracking-orders/by-sj/{no_sj}', [TrackingOrderApiController::class, 'findByNoSj'])->where('no_sj', '.+')->name('tracking-orders.by-sj');
     Route::get('/tracking-orders/{trackingOrder}', [TrackingOrderApiController::class, 'show'])->name('tracking-orders.show');
 
+    Route::get('/arsip-purchase-orders', [PurchaseOrderApiController::class, 'arsipPurchaseOrders'])->name('arsip-purchase-orders.index');
     Route::get('/purchase-orders', [PurchaseOrderApiController::class, 'index'])->name('purchase-orders.index');
     Route::post('/purchase-orders', [PurchaseOrderApiController::class, 'store'])->name('purchase-orders.store');
     Route::get('/purchase-orders/{purchaseOrder}', [PurchaseOrderApiController::class, 'show'])->whereNumber('purchaseOrder')->name('purchase-orders.show');

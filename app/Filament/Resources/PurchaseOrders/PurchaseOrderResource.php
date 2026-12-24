@@ -59,7 +59,7 @@ class PurchaseOrderResource extends Resource
     {
         $photos = [];
 
-        foreach (['foto_do' => 'Foto DO', 'foto_resi' => 'Foto Resi', 'foto_penerimaan' => 'Foto Penerimaan'] as $field => $label) {
+        foreach (PurchaseOrder::PHOTO_FIELDS as $field => $label) {
             $photos[$field] = [
                 'label' => $label,
                 'url' => MediaUrl::for(self::availablePhoto($record->getAttribute($field))),
