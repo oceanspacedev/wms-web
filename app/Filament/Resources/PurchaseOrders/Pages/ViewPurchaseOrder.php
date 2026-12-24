@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\PurchaseOrders\Pages;
 
+use App\Filament\Resources\PurchaseOrders\Actions\ArsipPurchaseOrderActions;
 use App\Filament\Resources\PurchaseOrders\PurchaseOrderResource;
 use Filament\Actions\EditAction;
 use Filament\Resources\Pages\ViewRecord;
@@ -13,6 +14,8 @@ class ViewPurchaseOrder extends ViewRecord
     protected function getHeaderActions(): array
     {
         return [
+            ArsipPurchaseOrderActions::choose(),
+            ArsipPurchaseOrderActions::resend(),
             EditAction::make(),
         ];
     }

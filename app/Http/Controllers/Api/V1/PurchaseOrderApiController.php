@@ -6,13 +6,18 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\CreatePurchaseOrderRequest;
 use App\Http\Resources\Api\V1\PurchaseOrderResource;
 use App\Models\PurchaseOrder;
+use App\Services\ScmArsipClient;
 use App\Support\MediaFileName;
 use Dedoc\Scramble\Attributes\Endpoint;
 use Dedoc\Scramble\Attributes\Group;
 use Dedoc\Scramble\Attributes\QueryParameter;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 #[Group('Purchase Order', 'Akses data penerimaan barang gudang.', 4)]
 class PurchaseOrderApiController extends Controller
@@ -28,7 +33,7 @@ class PurchaseOrderApiController extends Controller
 
     #[Endpoint(
         title: 'Catat penerimaan purchase order',
-        description: 'Gudang mencatat PO sekali jalan saat barang tiba: data DO (no_do, nama_supplier, tanggal_do, qty, keterangan; no_po opsional karena gudang umumnya tidak tahu nomor PO dan diisi purchasing saat pencocokan), resi ekspedisi bila ada (nama_kurir_ekspedisi, no_resi, qty_koli), status_penerimaan (Lengkap, Kurang, Rusak; selain Lengkap wajib catatan_gudang), lokasi (address, latitude, longitude), serta foto_do, foto_resi (opsional), dan foto_penerimaan. Response `data` adalah PurchaseOrderResource.',
+        description: 'Gudang mencatat PO sekali jalan saat barang tiba: data DO (no_do, nama_supplier, tanggal_do, qty, keterangan; no_po opsional karena gudang umumnya tidak tahu nomor PO dan diisi purchasing saat pencocokan), resi ekspedisi bila ada (nama_kurir_ekspedisi, no_resi, qty_koli), status_penerimaan (Lengkap, Kurang, Rusak; selain Lengkap wajib catatan_gudang), lokasi (address, latitude, longitude), serta foto_do, foto_resi (opsional), dan foto_penerimaan (JPG/PNG). Jika PO dipilih dari daftar SCM Arsip, kirim arsip_program_id; foto lalu diteruskan ke PO itu di belakang layar, dan SCM Arsip yang sedang tidak bisa dihubungi tidak menggagalkan penyimpanan. Response `data` adalah PurchaseOrderResource.',
     )]
     public function store(CreatePurchaseOrderRequest $request): JsonResponse
     {
@@ -67,13 +72,58 @@ class PurchaseOrderApiController extends Controller
             }
         }
 
-        $purchaseOrder = PurchaseOrder::create($poData);
+        $purchaseOrder = DB::transaction(function () use ($poData, $validated): PurchaseOrder {
+            $purchaseOrder = PurchaseOrder::create($poData);
+
+            if (filled($validated['arsip_program_id'] ?? null)) {
+                $purchaseOrder->arsipLinks()->create([
+                    'arsip_program_id' => trim($validated['arsip_program_id']),
+                    'po_sj_number' => $poData['no_po'],
+                ])->queueSending();
+            }
+
+            return $purchaseOrder;
+        });
 
         return response()->json([
             'success' => true,
             'message' => "Penerimaan barang DO {$purchaseOrder->no_do} berhasil dicatat.",
             'data' => new PurchaseOrderResource($purchaseOrder),
         ], 201);
+    }
+
+    #[Endpoint(
+        title: 'Cari PO di SCM Arsip',
+        description: 'Daftar PO dari SCM Arsip untuk dipilih saat mencatat penerimaan, terbaru dulu, dari semua gudang. Teks yang memuat 6 digit atau lebih dicari dengan digit itu saja (misal "PO2609000008" atau "2612000260 (2)"). Nominal dan data pajak tidak ikut. Jika SCM Arsip tidak bisa dihubungi, response 503 dan penerimaan tetap bisa disimpan tanpa arsip_program_id.',
+    )]
+    #[QueryParameter('search', 'Nomor PO, supplier, badan usaha, atau judul. Kosong: PO terbaru.', type: 'string')]
+    #[QueryParameter('limit', 'Jumlah PO, 1 sampai 50. Default 20.', type: 'integer')]
+    public function arsipPurchaseOrders(Request $request, ScmArsipClient $client): JsonResponse
+    {
+        $validated = $request->validate([
+            'search' => ['nullable', 'string', 'max:100'],
+            'limit' => ['nullable', 'integer', 'min:1', 'max:50'],
+        ]);
+
+        try {
+            $purchaseOrders = $client->searchPurchaseOrders($validated['search'] ?? null, (int) ($validated['limit'] ?? 20));
+        } catch (Throwable $e) {
+            Log::warning('Gagal memuat daftar PO dari SCM Arsip', [
+                'error' => $e instanceof RequestException ? "HTTP {$e->response->status()}" : $e->getMessage(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Daftar PO sedang tidak bisa dimuat. Penerimaan tetap bisa disimpan tanpa memilih PO.',
+                'data' => null,
+            ], 503);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Daftar PO dari SCM Arsip.',
+            'data' => $purchaseOrders,
+        ]);
     }
 
     #[Endpoint(
