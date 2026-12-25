@@ -26,6 +26,7 @@ use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Tests\Support\ImportsCsaReports;
 use Tests\TestCase;
+use ZipArchive;
 
 class TrackingOrderTest extends TestCase
 {
@@ -157,6 +158,36 @@ class TrackingOrderTest extends TestCase
         $notification = $courier->notifications()->sole();
         $this->assertSame('Export Surat Jalan selesai', $notification->data['title']);
         $this->get($notification->data['actions'][0]['url'])->assertOk()->assertDownload($export->file_name.'.xlsx');
+    }
+
+    public function test_photos_in_the_excel_export_are_sharp_only_while_the_export_is_small(): void
+    {
+        Storage::fake('public');
+        Storage::disk('public')->putFileAs('tracking-orders/nota', UploadedFile::fake()->image('nota.jpg', 1200, 900), 'nota.jpg');
+
+        $withPhoto = (new TrackingOrder)->forceFill(['id' => 1, 'no_sj' => '2610000123', 'foto_nota_sj' => 'tracking-orders/nota/nota.jpg']);
+        $withoutPhoto = (new TrackingOrder)->forceFill(['id' => 2, 'no_sj' => '2610000124']);
+
+        $longestSide = function (int $count) use ($withPhoto, $withoutPhoto): int {
+            $path = tempnam(sys_get_temp_dir(), 'ekspor-uji');
+            app(TrackingOrderExporter::class)->write(collect([$withPhoto])->pad($count, $withoutPhoto), $path);
+
+            $xlsx = new ZipArchive;
+            $xlsx->open($path);
+            $photos = array_values(array_filter(
+                array_map(fn (int $index): string => $xlsx->getNameIndex($index), range(0, $xlsx->numFiles - 1)),
+                fn (string $name): bool => str_starts_with($name, 'xl/media/'),
+            ));
+            $this->assertCount(1, $photos);
+            $size = getimagesizefromstring($xlsx->getFromName($photos[0]));
+            $xlsx->close();
+            unlink($path);
+
+            return max($size[0], $size[1]);
+        };
+
+        $this->assertSame(800, $longestSide(TrackingOrderExporter::SHARP_PHOTO_LIMIT));
+        $this->assertSame(160, $longestSide(TrackingOrderExporter::SHARP_PHOTO_LIMIT + 1));
     }
 
     public function test_tracking_order_auto_syncs_to_data_pengiriman_and_merges_with_csa_upload_without_duplicates(): void

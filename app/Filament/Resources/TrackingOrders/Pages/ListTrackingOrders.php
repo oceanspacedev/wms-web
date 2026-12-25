@@ -64,7 +64,14 @@ class ListTrackingOrders extends ListRecords
                 ->icon('heroicon-o-arrow-down-tray')
                 ->color('gray')
                 ->modalHeading('Export Surat Jalan')
-                ->modalDescription(fn (): string => number_format($this->getFilteredTableQuery()->count(), 0, ',', '.').' surat jalan sesuai filter tabel akan diekspor beserta foto nota & penerima. File diproses di belakang layar; tombol Download muncul di notifikasi lonceng.')
+                ->modalDescription(function (): string {
+                    $count = $this->getFilteredTableQuery()->count();
+                    $photos = $count > TrackingOrderExporter::SHARP_PHOTO_LIMIT
+                        ? ' Karena lebih dari '.TrackingOrderExporter::SHARP_PHOTO_LIMIT.', fotonya dibuat kecil supaya file tetap ringan. Saring per periode atau depo bila perlu foto yang tajam.'
+                        : '';
+
+                    return number_format($count, 0, ',', '.')." surat jalan sesuai filter tabel akan diekspor beserta foto nota & penerima.{$photos} File diproses di belakang layar; tombol Download muncul di notifikasi lonceng.";
+                })
                 ->modalWidth(Width::Medium)
                 ->modalSubmitActionLabel('Export')
                 ->action(function (): void {

@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Filament\Resources\TrackingOrders\TrackingOrderResource;
 use App\Models\TrackingOrder;
 use Carbon\CarbonInterface;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
@@ -32,11 +33,20 @@ class TrackingOrderExporter
         'CATATAN', 'DICATAT', 'DETAIL',
     ];
 
-    /** Kolom foto: [huruf kolom => [atribut, folder lama, sisi terpanjang px, kualitas JPEG]]. */
+    /**
+     * Sampai sebanyak ini fotonya tajam (bisa diperbesar di Excel). Lebih dari ini fotonya kecil: foto tajam membuat
+     * file ribuan SJ ratusan MB, dan semuanya ditampung di memori saat file ditulis.
+     */
+    public const SHARP_PHOTO_LIMIT = 300;
+
+    /** Kolom foto: [huruf kolom => [atribut, folder lama, [sisi terpanjang px, kualitas JPEG] saat tajam]]. */
     private const PHOTO_COLUMNS = [
-        'J' => ['foto_nota_sj', 'tracking-orders/nota', 800, 82],
-        'K' => ['foto_penerima', 'tracking-orders/penerima', 600, 78],
+        'J' => ['foto_nota_sj', 'tracking-orders/nota', [800, 82]],
+        'K' => ['foto_penerima', 'tracking-orders/penerima', [600, 78]],
     ];
+
+    /** [sisi terpanjang px, kualitas JPEG] foto kecil, seukuran tampilannya di sel. */
+    private const SMALL_PHOTO = [160, 80];
 
     /** Ukuran maksimum tampilan foto di dalam sel (piksel) agar tetap rapi & tidak menabrak kolom sebelah. */
     private const DISPLAY_MAX_WIDTH = 160;
@@ -47,10 +57,11 @@ class TrackingOrderExporter
     private array $temporaryFiles = [];
 
     /**
-     * @param  iterable<TrackingOrder>  $orders
+     * @param  Collection<int, TrackingOrder>  $orders
      */
-    public function write(iterable $orders, string $path): int
+    public function write(Collection $orders, string $path): int
     {
+        $sharpPhotos = $orders->count() <= self::SHARP_PHOTO_LIMIT;
         $spreadsheet = new Spreadsheet;
         $sheet = $spreadsheet->getActiveSheet()->setTitle('Surat Jalan');
         $this->writeHeader($sheet);
@@ -59,7 +70,7 @@ class TrackingOrderExporter
 
         try {
             foreach ($orders as $order) {
-                $this->writeRow($sheet, ++$row, $order);
+                $this->writeRow($sheet, ++$row, $order, $sharpPhotos);
             }
 
             (new Xlsx($spreadsheet))->save($path);
@@ -84,7 +95,7 @@ class TrackingOrderExporter
         }
     }
 
-    private function writeRow(Worksheet $sheet, int $row, TrackingOrder $order): void
+    private function writeRow(Worksheet $sheet, int $row, TrackingOrder $order, bool $sharpPhotos): void
     {
         $sheet->fromArray([
             $this->date($order->tanggal_pengiriman),
@@ -119,7 +130,8 @@ class TrackingOrderExporter
 
         $hasPhoto = false;
 
-        foreach (self::PHOTO_COLUMNS as $column => [$attribute, $directory, $maxSize, $quality]) {
+        foreach (self::PHOTO_COLUMNS as $column => [$attribute, $directory, $sharp]) {
+            [$maxSize, $quality] = $sharpPhotos ? $sharp : self::SMALL_PHOTO;
             [$thumbnail, $width, $height, $problem] = $this->thumbnail($order->{$attribute}, $directory, $maxSize, $quality);
 
             if ($thumbnail === null) {
