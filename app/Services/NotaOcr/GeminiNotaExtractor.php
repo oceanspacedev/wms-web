@@ -63,13 +63,15 @@ class GeminiNotaExtractor implements NotaExtractor
                     'generationConfig' => ['responseMimeType' => 'application/json', 'temperature' => 0],
                 ]);
         } catch (ConnectionException $exception) {
-            throw new NotaExtractionException("Gemini tidak bisa dihubungi ({$exception->getMessage()})", previous: $exception);
+            throw new NotaProviderUnavailable("Gemini tidak bisa dihubungi ({$exception->getMessage()})", previous: $exception);
         }
 
         if ($response->failed()) {
-            $reason = $response->json('error.message') ?? $response->body();
+            $message = "Gemini gagal ({$response->status()}): ".str($response->json('error.message') ?? $response->body())->limit(200);
 
-            throw new NotaExtractionException("Gemini gagal ({$response->status()}): ".str($reason)->limit(200));
+            throw NotaProviderUnavailable::isProviderStatus($response->status())
+                ? new NotaProviderUnavailable($message)
+                : new NotaExtractionException($message);
         }
 
         $text = collect($response->json('candidates.0.content.parts', []))

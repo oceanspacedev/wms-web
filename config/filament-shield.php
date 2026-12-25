@@ -1,6 +1,8 @@
 <?php
 
 declare(strict_types=1);
+use App\Filament\Resources\ApprovalRoutes\ApprovalRouteResource;
+use App\Filament\Resources\Corrections\CorrectionResource;
 use App\Filament\Resources\DealerReturnCategories\DealerReturnCategoryResource;
 use BezhanSalleh\FilamentShield\Resources\Roles\RoleResource;
 use Filament\Pages\Dashboard;
@@ -201,8 +203,10 @@ return [
                 'delete',
             ],
         ],
+        // Hak buka dan memutuskan mengikuti Jalur Persetujuan (CorrectionApprovers), bukan izin per peran
         'exclude' => [
-            //
+            ApprovalRouteResource::class,
+            CorrectionResource::class,
         ],
     ],
 

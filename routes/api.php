@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\V1\AuthController;
+use App\Http\Controllers\Api\V1\CorrectionApiController;
 use App\Http\Controllers\Api\V1\HomeApiController;
 use App\Http\Controllers\Api\V1\PurchaseOrderApiController;
 use App\Http\Controllers\Api\V1\TrackingOrderApiController;
@@ -49,11 +50,14 @@ Route::middleware('auth:sanctum')->group(function (): void {
     // Document numbers may contain slashes (SJ/MKM/0042), so the lookup segment takes the rest of the path.
     Route::get('/tracking-orders/by-sj/{no_sj}', [TrackingOrderApiController::class, 'findByNoSj'])->where('no_sj', '.+')->name('tracking-orders.by-sj');
     Route::get('/tracking-orders/{trackingOrder}', [TrackingOrderApiController::class, 'show'])->name('tracking-orders.show');
+    Route::post('/tracking-orders/{trackingOrder}/corrections', [CorrectionApiController::class, 'storeForTrackingOrder'])->name('tracking-orders.corrections.store');
 
     Route::get('/arsip-purchase-orders', [PurchaseOrderApiController::class, 'arsipPurchaseOrders'])->name('arsip-purchase-orders.index');
     Route::get('/purchase-orders', [PurchaseOrderApiController::class, 'index'])->name('purchase-orders.index');
     Route::post('/purchase-orders', [PurchaseOrderApiController::class, 'store'])->name('purchase-orders.store');
     Route::get('/purchase-orders/{purchaseOrder}', [PurchaseOrderApiController::class, 'show'])->whereNumber('purchaseOrder')->name('purchase-orders.show');
+    Route::post('/purchase-orders/{purchaseOrder}/corrections', [CorrectionApiController::class, 'storeForPurchaseOrder'])->whereNumber('purchaseOrder')->name('purchase-orders.corrections.store');
     Route::get('/purchase-orders/by-po/{noPo}', [PurchaseOrderApiController::class, 'findByNoPo'])->where('noPo', '.+')->name('purchase-orders.by-po');
+    Route::post('/corrections/{correction}/cancel', [CorrectionApiController::class, 'cancel'])->whereNumber('correction')->name('corrections.cancel');
     Route::get('/purchase-orders/by-do/{noDo}', [PurchaseOrderApiController::class, 'findByNoDo'])->where('noDo', '.+')->name('purchase-orders.by-do');
 });

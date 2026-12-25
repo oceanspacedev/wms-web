@@ -3,6 +3,7 @@
 namespace App\Http\Resources\Api\V1;
 
 use App\Models\TrackingOrder;
+use App\Models\User;
 use App\Support\MediaUrl;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -15,6 +16,16 @@ use Illuminate\Support\Str;
  */
 class TrackingOrderResource extends JsonResource
 {
+    /** Hanya detail dan jawaban perbaikan yang membawa kunci correction, tidak di daftar. */
+    private ?User $correctionViewer = null;
+
+    public function withCorrection(User $viewer): static
+    {
+        $this->correctionViewer = $viewer;
+
+        return $this;
+    }
+
     /**
      * Transform the resource into an array.
      *
@@ -65,6 +76,8 @@ class TrackingOrderResource extends JsonResource
             'created_at' => $this->created_at?->toISOString(),
             /** Waktu diubah (ISO 8601). @var string|null */
             'updated_at' => $this->updated_at?->toISOString(),
+            /** Perbaikan: boleh diubah, penyetuju, yang menunggu, dan riwayat. Hanya di detail. */
+            'correction' => $this->when($this->correctionViewer !== null, fn (): array => CorrectionSummary::for($this->resource, $this->correctionViewer)),
         ];
     }
 

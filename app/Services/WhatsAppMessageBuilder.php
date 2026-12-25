@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Correction;
 use App\Models\DealerReturn;
 use App\Models\User;
 
@@ -159,6 +160,40 @@ class WhatsAppMessageBuilder
             ...$credentials,
             'Terima kasih.',
         ]);
+    }
+
+    /**
+     * Perbaikan yang sekarang menunggu keputusan penerima: data, pengaju, alasan, kolom yang diubah, dan link menu Perbaikan.
+     */
+    public function correctionTurnMessage(Correction $correction, string $url): string
+    {
+        $what = $correction->isDelete() ? 'Hapus data' : collect($correction->changes)->pluck('label')->implode(', ');
+
+        return implode("\n", [
+            'Ada perbaikan data yang menunggu persetujuan Anda.',
+            '',
+            "*{$correction->record_label}*",
+            "Diajukan: {$correction->user_name}",
+            "Alasan: {$correction->reason}",
+            "Yang diubah: {$what}",
+            '',
+            'Setujui atau tolak di menu Perbaikan:',
+            $url,
+        ]);
+    }
+
+    /**
+     * Keputusan akhir untuk pengaju: disetujui atau ditolak, oleh siapa, dan catatannya.
+     */
+    public function correctionDecidedMessage(Correction $correction): string
+    {
+        $decision = $correction->status === Correction::STATUS_APPROVED ? 'disetujui' : 'ditolak';
+
+        return implode("\n", array_filter([
+            "Perbaikan *{$correction->record_label}* {$decision} oleh {$correction->reviewer_name}.",
+            filled($correction->review_note) ? "Catatan: {$correction->review_note}" : null,
+            $correction->status === Correction::STATUS_REJECTED ? 'Silakan perbaiki dan kirim ulang bila perlu.' : null,
+        ]));
     }
 
     private function linkOrFallback(string $configKey, string $fallback): string

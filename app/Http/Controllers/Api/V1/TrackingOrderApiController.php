@@ -114,13 +114,13 @@ class TrackingOrderApiController extends Controller
 
     #[Endpoint(
         title: 'Detail surat jalan by ID',
-        description: 'Mengembalikan satu TrackingOrderResource: identitas SJ, dealer, nominal, tanggal, foto URL, dan lokasi penerimaan (address, latitude, longitude).',
+        description: 'Mengembalikan satu TrackingOrderResource: identitas SJ, dealer, nominal, tanggal, foto URL, lokasi penerimaan (address, latitude, longitude), dan `correction` (boleh diperbaiki, kolom yang perlu persetujuan, penyetuju, perbaikan yang menunggu, riwayat).',
     )]
     public function show(Request $request, TrackingOrder $trackingOrder): TrackingOrderResource
     {
         abort_unless($trackingOrder->isVisibleTo($request->user()), 404);
 
-        return new TrackingOrderResource($trackingOrder);
+        return (new TrackingOrderResource($trackingOrder->load(['depo', 'badanUsaha'])))->withCorrection($request->user());
     }
 
     #[Endpoint(

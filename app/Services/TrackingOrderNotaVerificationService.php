@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\BadanUsaha;
+use App\Models\Correction;
 use App\Models\TrackingOrder;
 use App\Models\TrackingOrderRevision;
 use App\Models\User;
@@ -10,6 +11,7 @@ use App\Services\NotaOcr\NotaExtraction;
 use App\Services\NotaOcr\NotaExtractionException;
 use App\Services\NotaOcr\NotaExtractor;
 use App\Services\NotaOcr\NotaImage;
+use App\Services\NotaOcr\NotaProviderUnavailable;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -27,14 +29,19 @@ class TrackingOrderNotaVerificationService
         private TrackingOrderNotaComparator $comparator,
     ) {}
 
+    /**
+     * @throws NotaProviderUnavailable provider AI menolak atau tidak bisa dihubungi; surat jalan tidak disentuh dan tetap antre
+     */
     public function verify(TrackingOrder $order, ?User $user = null): TrackingOrderRevision
     {
         if (! $this->extractor->isConfigured()) {
-            return $this->recordFailure($order, $user, 'Belum ada API key provider AI. Isi di menu Pengaturan > AI.');
+            throw new NotaProviderUnavailable('Belum ada API key provider AI. Isi di menu Pengaturan > AI.');
         }
 
         try {
             $extraction = $this->extractor->extract(NotaImage::fromStorage($order->foto_nota_sj));
+        } catch (NotaProviderUnavailable $exception) {
+            throw $exception;
         } catch (NotaExtractionException $exception) {
             return $this->recordFailure($order, $user, $exception->getMessage());
         }
@@ -116,7 +123,7 @@ class TrackingOrderNotaVerificationService
      */
     private function evaluate(TrackingOrder $order, NotaExtraction $extraction): array
     {
-        $outcomes = $this->comparator->compare($order, $extraction);
+        $outcomes = $this->comparator->compare($order, $extraction, $this->personCorrectedFields($order));
         $changes = array_map(fn (array $outcome): array => $outcome['change'], $outcomes);
         if (isset($changes['badan_usaha_id'])) {
             // Asal badan usaha lama ikut disimpan supaya "Kembalikan" memulihkannya persis
@@ -231,6 +238,23 @@ class TrackingOrderNotaVerificationService
 
             return $revert;
         });
+    }
+
+    /**
+     * Kolom yang sudah diperbaiki orang (aplikasi atau panel) dan perbaikannya berlaku.
+     *
+     * @return list<string>
+     */
+    private function personCorrectedFields(TrackingOrder $order): array
+    {
+        return $order->corrections()
+            ->where('action', Correction::ACTION_UPDATE)
+            ->whereIn('status', [Correction::STATUS_APPLIED, Correction::STATUS_APPROVED])
+            ->pluck('changes')
+            ->flatMap(fn (array $changes): array => array_column($changes, 'field'))
+            ->unique()
+            ->values()
+            ->all();
     }
 
     private function recordFailure(TrackingOrder $order, ?User $user, string $message, ?NotaExtraction $extraction = null): TrackingOrderRevision
