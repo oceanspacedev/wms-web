@@ -18,7 +18,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * Riwayat perbaikan surat jalan oleh sistem AI dari foto nota: nilai sebelum/sesudah tiap kolom,
+ * Tab Verifikasi Nota: perbaikan surat jalan oleh sistem AI dari foto nota: nilai sebelum/sesudah tiap kolom,
  * provider & model yang membaca, dan tombol untuk mengembalikan perbaikan.
  *
  * @property TrackingOrder $ownerRecord
@@ -27,7 +27,7 @@ class RevisionsRelationManager extends RelationManager
 {
     protected static string $relationship = 'revisions';
 
-    protected static ?string $title = 'Riwayat Perbaikan';
+    protected static ?string $title = 'Verifikasi Nota';
 
     protected static string|BackedEnum|null $icon = Heroicon::OutlinedClock;
 

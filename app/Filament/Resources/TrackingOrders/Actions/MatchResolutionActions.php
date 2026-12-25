@@ -4,10 +4,13 @@ namespace App\Filament\Resources\TrackingOrders\Actions;
 
 use App\Filament\Resources\TrackingOrders\Schemas\PairComparisonEntries;
 use App\Models\BadanUsaha;
+use App\Models\Correction;
 use App\Models\CsaShipment;
 use App\Models\TrackingOrder;
 use App\Models\User;
 use App\Models\WarehouseMapping;
+use App\Services\Corrections\CorrectionRefused;
+use App\Services\Corrections\CorrectionService;
 use App\Services\DealerMatcher;
 use App\Services\TrackingOrderPairComparison;
 use App\Services\TrackingOrderShipmentSyncService;
@@ -294,18 +297,40 @@ class MatchResolutionActions
                     ->helperText('Kosongkan untuk ditebak dari Data Pengiriman.')
                     ->options(fn (): array => BadanUsaha::query()->where('is_active', true)->orderBy('nama')->pluck('nama', 'id')->all())
                     ->searchable(),
+                Textarea::make('reason')
+                    ->label('Alasan perbaikan')
+                    ->required()
+                    ->minLength(CorrectionService::REASON_MIN)
+                    ->maxLength(CorrectionService::REASON_MAX)
+                    ->rows(2)
+                    ->placeholder('Contoh: Salah ketik, sesuai foto nota')
+                    ->helperText('Tercatat di tab Riwayat Perubahan. Bila perlu persetujuan, No SJ baru berubah setelah disetujui.'),
             ])
             ->modalSubmitActionLabel('Simpan')
             ->action(function (TrackingOrder $record, array $data): void {
-                $badanUsahaId = filled($data['badan_usaha_id'] ?? null) ? (int) $data['badan_usaha_id'] : null;
+                try {
+                    $correction = app(CorrectionService::class)->submit($record, self::user() ?? abort(403), Correction::CHANNEL_PANEL, $data['reason'] ?? null, [
+                        'no_sj' => $data['no_sj'] ?? null,
+                        'badan_usaha_id' => $data['badan_usaha_id'] ?? null,
+                    ]);
+                } catch (CorrectionRefused $refused) {
+                    Notification::make()->title('No SJ belum diperbaiki')->body($refused->getMessage())->danger()->persistent()->send();
 
-                $record->no_sj = $data['no_sj'];
-                if ($badanUsahaId !== $record->badan_usaha_id) {
-                    $record->fill(['badan_usaha_id' => $badanUsahaId, 'badan_usaha_source' => $badanUsahaId !== null ? BadanUsaha::SOURCE_ADMIN : null]);
+                    return;
                 }
-                $record->save();
 
-                self::notifyStatus($record);
+                if ($correction->isPending()) {
+                    Notification::make()
+                        ->title('Perbaikan dikirim. Menunggu persetujuan.')
+                        ->body('Menunggu '.$correction->currentStep()?->label.'. No SJ belum berubah sampai disetujui.')
+                        ->warning()
+                        ->persistent()
+                        ->send();
+
+                    return;
+                }
+
+                self::notifyStatus($record->refresh());
             });
     }
 

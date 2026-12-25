@@ -7,6 +7,8 @@ use App\Filament\Resources\StockAllocations\Pages\ViewStockAllocation;
 use App\Filament\Resources\StockAllocations\RelationManagers\LinesRelationManager;
 use App\Filament\Resources\StockAllocations\RelationManagers\MutationsRelationManager;
 use App\Filament\Resources\StockAllocations\RelationManagers\TransfersRelationManager;
+use App\Filament\Resources\StockAllocations\StockAllocationResource;
+use App\Models\BadanUsaha;
 use App\Models\StockAllocation;
 use App\Models\StockAllocationLine;
 use App\Models\StockAllocationTransfer;
@@ -161,10 +163,12 @@ class StockAllocationTest extends TestCase
     {
         Storage::fake('local');
         $this->actingAsAdmin(['ViewAny:StockAllocation', 'View:StockAllocation', 'Create:StockAllocation']);
+        $badanUsaha = BadanUsaha::query()->where('is_active', true)->orderBy('id')->firstOrFail();
         $path = $this->workbook(['Data' => $this->dataRows()]);
 
         Livewire::test(ListStockAllocations::class)
             ->callAction('upload', data: [
+                'badan_usaha_id' => $badanUsaha->id,
                 'file' => UploadedFile::fake()->createWithContent('DOS Oktober.xlsx', (string) file_get_contents($path)),
                 'target_dos' => 30,
                 'min_transfer_qty' => 2,
@@ -177,8 +181,18 @@ class StockAllocationTest extends TestCase
 
         $allocation = StockAllocation::sole();
         $this->assertSame('DOS Oktober', $allocation->name);
+        $this->assertSame($badanUsaha->id, $allocation->badan_usaha_id);
         $this->assertSame(300, $allocation->transfer_qty);
         $this->assertSame([], Storage::disk('local')->allFiles('stock-allocation-imports'));
+
+        Livewire::test(ListStockAllocations::class)
+            ->assertSee('Lihat Detail')
+            ->assertSee($badanUsaha->nama)
+            ->filterTable('badan_usaha_id', $badanUsaha->id)
+            ->assertCanSeeTableRecords([$allocation]);
+
+        Livewire::test(ViewStockAllocation::class, ['record' => $allocation->getRouteKey()])
+            ->assertSee($badanUsaha->nama);
     }
 
     public function test_upload_is_hidden_without_create_permission(): void
@@ -206,8 +220,13 @@ class StockAllocationTest extends TestCase
 
         Livewire::test(TransfersRelationManager::class, ['ownerRecord' => $allocation, 'pageClass' => ViewStockAllocation::class])
             ->assertCanSeeTableRecords($allocation->transfers)
-            // Dibaca seperti kalimat: kirim dari → ke, dan stok kedua gudang cukup berapa hari
-            ->assertSee(['GTC → GTBDG', 'GTC cukup > 1 tahun · GTBDG cukup 1 hari', 'GTTSK tidak laku · GTBDG cukup 1 hari', 'GTC cukup > 1 tahun · GTKRW cukup 25 hari'])
+            ->assertSee([
+                'GTC → GTBDG',
+                'Sebelum → sesudah',
+                'GTC 400 → 120 hari · GTBDG 1 → 30 hari',
+                'GTTSK Tidak laku · GTBDG 1 → 30 hari',
+                'GTC 400 → 120 hari · GTKRW 25 → 30 hari',
+            ])
             ->assertSee('3 saran · 3 belum disetujui')
             ->callAction(TestAction::make('approve')->table($transfer))
             ->assertDispatched('stock-allocation-updated');
@@ -216,10 +235,35 @@ class StockAllocationTest extends TestCase
 
         Livewire::test(LinesRelationManager::class, ['ownerRecord' => $allocation, 'pageClass' => ViewStockAllocation::class])
             ->assertCanSeeTableRecords($allocation->lines)
+            ->assertSee('5 baris · 2 kritis · 1 perlu PO')
             ->assertSee('target 30 hari')
             ->filterTable('needs_po')
             ->assertCanSeeTableRecords($allocation->lines()->where('po_qty', '>', 0)->get())
             ->assertCanNotSeeTableRecords($allocation->lines()->where('po_qty', 0)->get());
+    }
+
+    public function test_quick_actions_switch_to_a_menu_after_a_transfer_decision(): void
+    {
+        $allocation = $this->allocate();
+        $this->actingAsAdmin(['ViewAny:StockAllocation', 'View:StockAllocation', 'Update:StockAllocation']);
+        $transfer = $this->transfer($allocation, 'GTC', 'GTKRW');
+        $buttons = ['aria-label="Setujui"', 'aria-label="Ubah Qty"', 'aria-label="Tolak"'];
+
+        Livewire::test(TransfersRelationManager::class, ['ownerRecord' => $allocation, 'pageClass' => ViewStockAllocation::class])
+            ->filterTable('to_warehouse', 'GTKRW')
+            ->assertSeeHtmlInOrder($buttons)
+            ->callAction(TestAction::make('reject')->table($transfer))
+            ->assertSee('GTC 400 → 130 hari · GTKRW 25 → 25 hari')
+            ->assertDontSeeHtml($buttons)
+            ->assertSee('Batalkan Keputusan')
+            ->callAction(TestAction::make('reset')->table($transfer))
+            ->assertSee('GTC 400 → 120 hari · GTKRW 25 → 30 hari')
+            ->assertSeeHtmlInOrder($buttons)
+            ->callAction(TestAction::make('approve')->table($transfer))
+            ->assertDontSeeHtml($buttons)
+            ->assertSee('Batalkan Keputusan');
+
+        $this->assertSame(StockAllocationTransfer::STATUS_APPROVED, $transfer->refresh()->status);
     }
 
     public function test_transfers_cannot_be_approved_without_update_permission(): void
@@ -228,8 +272,14 @@ class StockAllocationTest extends TestCase
         $this->actingAsAdmin(['ViewAny:StockAllocation', 'View:StockAllocation']);
         $transfer = $this->transfer($allocation, 'GTC', 'GTBDG');
 
+        Livewire::test(ViewStockAllocation::class, ['record' => $allocation->getRouteKey()])
+            ->assertActionHidden('approveAll')
+            ->assertActionHidden('createMutations')
+            ->assertActionVisible('export');
+
         Livewire::test(TransfersRelationManager::class, ['ownerRecord' => $allocation, 'pageClass' => ViewStockAllocation::class])
             ->assertActionHidden(TestAction::make('approve')->table($transfer))
+            ->assertDontSeeHtml(['aria-label="Setujui"', 'aria-label="Ubah Qty"', 'aria-label="Tolak"'])
             ->mountAction(TestAction::make('explain')->table($transfer))
             ->assertMountedActionModalSee([
                 'Pengirim',
@@ -329,6 +379,7 @@ class StockAllocationTest extends TestCase
 
         Livewire::test(MutationsRelationManager::class, $page)
             ->assertCanSeeTableRecords([$mutation])
+            ->assertSee(['1 dokumen · 1 disiapkan', 'Lihat Isi', 'GTC → GTBDG'])
             ->assertActionHidden(TestAction::make('receive')->table($mutation))
             ->callAction(TestAction::make('ship')->table($mutation), data: ['shipped_via' => 'mobil gudang'])
             ->assertNotified('Dokumen '.$mutation->number.' ditandai dikirim');
@@ -340,16 +391,55 @@ class StockAllocationTest extends TestCase
         $item = $mutation->items()->sole();
 
         Livewire::test(MutationsRelationManager::class, $page)
+            ->assertSee('1 dokumen · 1 dikirim')
             ->callAction(TestAction::make('receive')->table($mutation), data: [
                 'items' => [['id' => $item->id, 'product_name' => $item->product_name, 'qty' => 270, 'received_qty' => 268]],
                 'received_note' => '2 unit dus penyok',
             ])
-            ->assertHasNoFormErrors();
+            ->assertHasNoFormErrors()
+            ->assertSee(['1 dokumen · 1 diterima', 'Diterima, ada selisih']);
 
         $mutation->refresh()->load('items');
         $this->assertSame(StockMutation::STATUS_RECEIVED, $mutation->status);
         $this->assertSame(268, $mutation->items->sole()->received_qty);
         $this->assertTrue($mutation->hasDifference());
+    }
+
+    public function test_mutation_search_matches_both_warehouses_and_distinguishes_empty_results(): void
+    {
+        $allocation = $this->allocate();
+        $this->actingAsAdmin(['ViewAny:StockAllocation', 'View:StockAllocation']);
+        $page = ['ownerRecord' => $allocation, 'pageClass' => ViewStockAllocation::class];
+
+        Livewire::test(MutationsRelationManager::class, $page)
+            ->assertSee('Belum ada dokumen mutasi');
+
+        app(StockAllocationService::class)->decide($allocation, [$this->transfer($allocation, 'GTC', 'GTBDG')], StockAllocationTransfer::STATUS_APPROVED, null);
+        $mutation = app(StockMutationService::class)->createFromApproved($allocation, null)->sole();
+
+        Livewire::test(MutationsRelationManager::class, $page)
+            ->searchTable('GTC')
+            ->assertCanSeeTableRecords([$mutation])
+            ->searchTable('GTBDG')
+            ->assertCanSeeTableRecords([$mutation])
+            ->searchTable('GTKRW')
+            ->assertCanNotSeeTableRecords([$mutation])
+            ->assertSee('Dokumen tidak ditemukan')
+            ->searchTable('')
+            ->filterTable('status', StockMutation::STATUS_RECEIVED)
+            ->assertSee('Dokumen tidak ditemukan');
+    }
+
+    public function test_partial_approval_prioritizes_document_creation_and_keeps_approval_available(): void
+    {
+        $allocation = $this->allocate();
+        $this->actingAsAdmin(['ViewAny:StockAllocation', 'View:StockAllocation', 'Update:StockAllocation']);
+        app(StockAllocationService::class)->decide($allocation, [$this->transfer($allocation, 'GTC', 'GTBDG')], StockAllocationTransfer::STATUS_APPROVED, null);
+
+        Livewire::test(ViewStockAllocation::class, ['record' => $allocation->getRouteKey()])
+            ->assertSeeInOrder(['Buat Dokumen Mutasi', 'Lainnya', 'Setujui Semua Saran'])
+            ->mountAction('approveAll')
+            ->assertMountedActionModalSee('2 saran transfer');
     }
 
     public function test_detail_page_creates_mutation_documents_and_blocks_recalculation(): void
@@ -366,9 +456,14 @@ class StockAllocationTest extends TestCase
             ->assertActionVisible('createMutations')
             ->callAction('createMutations')
             ->assertNotified('3 dokumen mutasi dibuat')
-            ->assertRedirect();
+            ->assertRedirect(StockAllocationResource::getUrl('view', ['record' => $allocation, 'relation' => 2]));
 
         $this->assertSame(3, $allocation->mutations()->count());
+
+        Livewire::test(TransfersRelationManager::class, ['ownerRecord' => $allocation, 'pageClass' => ViewStockAllocation::class])
+            ->assertSee('Penjelasan Hitungan')
+            ->assertDontSee(['Ubah Qty', 'Batalkan Keputusan'])
+            ->assertDontSeeHtml(['aria-label="Setujui"', 'aria-label="Ubah Qty"', 'aria-label="Tolak"']);
 
         Livewire::test(ViewStockAllocation::class, ['record' => $allocation->getRouteKey()])
             ->assertActionHidden('createMutations')
@@ -449,8 +544,11 @@ class StockAllocationTest extends TestCase
         $this->assertSame(3, $allocation->transfers()->where('status', StockAllocationTransfer::STATUS_PENDING)->count());
 
         Livewire::test(ViewStockAllocation::class, ['record' => $allocation->getRouteKey()])
+            ->assertSeeInOrder(['Setujui Semua Saran', 'Lainnya'])
             ->callAction('approveAll')
-            ->assertNotified('3 saran transfer berhasil disetujui');
+            ->assertNotified('3 saran transfer berhasil disetujui')
+            ->assertActionHidden('approveAll')
+            ->assertActionVisible('createMutations');
 
         $this->assertSame(3, $allocation->transfers()->where('status', StockAllocationTransfer::STATUS_APPROVED)->count());
     }

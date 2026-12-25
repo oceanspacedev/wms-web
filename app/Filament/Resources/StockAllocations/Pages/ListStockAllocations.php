@@ -3,11 +3,13 @@
 namespace App\Filament\Resources\StockAllocations\Pages;
 
 use App\Filament\Resources\StockAllocations\StockAllocationResource;
+use App\Models\BadanUsaha;
 use App\Models\StockAllocation;
 use App\Services\StockAllocationService;
 use Exception;
 use Filament\Actions\Action;
 use Filament\Forms\Components\FileUpload;
+use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
@@ -25,12 +27,24 @@ class ListStockAllocations extends ListRecords
         return [
             Action::make('upload')
                 ->label('Upload Data Stok')
+                ->icon('heroicon-m-arrow-up-tray')
                 ->visible(fn (): bool => auth()->user()?->can('create', StockAllocation::class) ?? false)
                 ->modalHeading('Hitung Alokasi Stok')
-                ->modalDescription('Upload laporan stok ERP [XRSTOK02]: angka laku diambil otomatis dari laporan penjualan terakhir di Laporan Penjualan CSA. File DOS (tab "Data") juga masih bisa.')
+                ->modalDescription('Upload laporan stok ERP ([XRSTOK02] atau Mast, Items per Gudang): angka laku diambil otomatis dari laporan penjualan terakhir di Laporan Penjualan CSA. File DOS (tab "Data") juga masih bisa.')
                 ->modalWidth(Width::Large)
                 ->modalSubmitActionLabel('Hitung')
                 ->schema([
+                    Select::make('badan_usaha_id')
+                        ->label('Badan Usaha')
+                        ->options(fn (): array => BadanUsaha::query()
+                            ->where('is_active', true)
+                            ->orderBy('nama')
+                            ->pluck('nama', 'id')
+                            ->all())
+                        ->placeholder('Pilih badan usaha')
+                        ->searchable()
+                        ->preload()
+                        ->required(),
                     FileUpload::make('file')
                         ->label('File stok (.xlsx)')
                         ->disk('local')
@@ -81,6 +95,7 @@ class ListStockAllocations extends ListRecords
                             (int) $data['min_transfer_qty'],
                             auth()->id(),
                             (bool) ($data['use_brand_targets'] ?? true),
+                            filled($data['badan_usaha_id'] ?? null) ? (int) $data['badan_usaha_id'] : null,
                         );
                     } catch (Exception $exception) {
                         Notification::make()

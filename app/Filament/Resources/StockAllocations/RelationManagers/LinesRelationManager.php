@@ -5,10 +5,8 @@ namespace App\Filament\Resources\StockAllocations\RelationManagers;
 use App\Filament\Resources\StockAllocations\StockAllocationResource;
 use App\Models\StockAllocation;
 use App\Models\StockAllocationLine;
-use BackedEnum;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Support\Enums\Alignment;
-use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\SelectFilter;
@@ -26,8 +24,6 @@ class LinesRelationManager extends RelationManager
 
     protected static ?string $title = 'Per Gudang';
 
-    protected static string|BackedEnum|null $icon = Heroicon::OutlinedBuildingStorefront;
-
     public function isReadOnly(): bool
     {
         return true;
@@ -37,37 +33,40 @@ class LinesRelationManager extends RelationManager
     {
         return $table
             ->recordTitleAttribute('product_name')
+            ->stackedOnMobile()
+            ->searchPlaceholder('Cari produk, SKU, atau brand')
             // Judul sudah ada di tab, jadi tidak diulang di atas tabel
             ->heading(null)
+            ->description(fn (): string => $this->stockSummary())
             ->modifyQueryUsing(fn (Builder $query): Builder => $query->with(['transfersIn', 'transfersOut']))
             ->defaultSort(fn (Builder $query): Builder => $query
                 ->orderByRaw("CASE status WHEN 'critical' THEN 1 WHEN 'warning' THEN 2 WHEN 'healthy' THEN 3 WHEN 'overstock' THEN 4 ELSE 5 END")
                 ->orderByDesc('po_qty')
                 ->orderBy('warehouse')
                 ->orderBy('product_name'))
-            ->striped()
             ->paginated([25, 50, 100])
             ->columns([
-                // Region & kode SKU muncul saat kursor diarahkan atau sebagai teks kecil, supaya tabel tetap ringkas
+                TextColumn::make('product_name')
+                    ->label('Produk')
+                    ->weight('medium')
+                    ->description(fn (StockAllocationLine $record): string => $record->sku)
+                    ->searchable(['product_name', 'sku', 'brand'])
+                    ->wrap(),
                 TextColumn::make('warehouse')
                     ->label('Gudang')
                     ->weight('medium')
                     ->description(fn (StockAllocationLine $record): string => $record->region)
                     ->sortable(),
-                TextColumn::make('product_name')
-                    ->label('Produk')
-                    ->description(fn (StockAllocationLine $record): string => $record->sku)
-                    ->searchable(['product_name', 'sku', 'brand'])
-                    ->wrap(),
                 TextColumn::make('stock')
                     ->label('Stok')
                     ->numeric(locale: 'id')
-                    ->alignment(Alignment::End)
-                    ->description(fn (StockAllocationLine $record): ?string => $record->incoming > 0 ? '+'.number_format((float) $record->incoming, 0, ',', '.').' incoming' : null)
+                    ->weight('semibold')
+                    ->alignment(Alignment::Center)
+                    ->description(fn (StockAllocationLine $record): ?string => $record->incoming > 0 ? '+'.number_format((float) $record->incoming, 0, ',', '.').' di jalan' : null)
                     ->tooltip(fn (StockAllocationLine $record): string => 'Stok fisik gudang: '.number_format((float) $record->stock, 0, ',', '.').' unit'.($record->incoming > 0 ? ' (+'.number_format((float) $record->incoming, 0, ',', '.').' incoming di jalan)' : ''))
                     ->sortable(),
                 TextColumn::make('avg_daily_sales')
-                    ->label('Laku / hari')
+                    ->label('Laku/hari')
                     ->state(function (StockAllocationLine $record): string {
                         $val = (float) $record->avg_daily_sales;
                         if ($val <= 0) {
@@ -83,7 +82,7 @@ class LinesRelationManager extends RelationManager
                         return number_format(round($val), 0, ',', '.');
                     })
                     ->description(fn (StockAllocationLine $record): ?string => (int) $record->sales_qty > 0
-                        ? number_format((int) $record->sales_qty, 0, ',', '.').' / '.$record->sales_days.' hr'
+                        ? number_format((int) $record->sales_qty, 0, ',', '.').' / '.$record->sales_days.' hari'
                         : null)
                     ->tooltip(function (StockAllocationLine $record): string {
                         $val = (float) $record->avg_daily_sales;
@@ -93,11 +92,12 @@ class LinesRelationManager extends RelationManager
 
                         return 'Rata-rata asli: '.number_format($val, 2, ',', '.')." unit/hari\n(total ".number_format((float) $record->sales_qty, 0, ',', '.').' unit dalam '.$record->sales_days.' hari)';
                     })
-                    ->alignment(Alignment::End)
+                    ->alignment(Alignment::Center)
                     ->sortable(),
                 TextColumn::make('dos_before')
                     // DOS dalam bahasa biasa: stok cukup untuk berapa hari, beserta target DOS brand
                     ->label('Ketahanan')
+                    ->alignment(Alignment::Center)
                     ->state(function (StockAllocationLine $record): string {
                         if ($record->dos_before === null) {
                             return '–';
@@ -131,6 +131,7 @@ class LinesRelationManager extends RelationManager
                     ->sortable(['dos_before']),
                 TextColumn::make('status')
                     ->label('Status')
+                    ->alignment(Alignment::Center)
                     ->badge()
                     ->formatStateUsing(fn (StockAllocationLine $record): string => match ($record->status) {
                         'critical' => 'Kritis',
@@ -180,7 +181,7 @@ class LinesRelationManager extends RelationManager
 
                         return ! empty($parts) ? implode("\n\n", $parts) : 'Tidak ada rekomendasi transfer untuk produk ini di gudang ini';
                     })
-                    ->alignment(Alignment::End),
+                    ->alignment(Alignment::Center),
                 TextColumn::make('po_qty')
                     ->label('Perlu PO')
                     ->state(fn (StockAllocationLine $record): string => (int) $record->po_qty > 0 ? number_format((int) $record->po_qty, 0, ',', '.').' unit' : '–')
@@ -189,7 +190,7 @@ class LinesRelationManager extends RelationManager
                     ->tooltip(fn (StockAllocationLine $record): ?string => (int) $record->po_qty > 0
                         ? 'Kekurangan '.number_format((int) $record->po_qty, 0, ',', '.').' unit tidak bisa ditutup transfer antar-gudang. Harus order (PO) baru ke supplier/pabrik.'
                         : 'Tidak memerlukan order tambahan ke supplier')
-                    ->alignment(Alignment::End)
+                    ->alignment(Alignment::Center)
                     ->sortable(),
             ])
             ->filters([
@@ -218,6 +219,19 @@ class LinesRelationManager extends RelationManager
                     ->label('Ada transfer')
                     ->query(fn (Builder $query): Builder => $query->where(fn (Builder $query): Builder => $query->where('transfer_in', '>', 0)->orWhere('transfer_out', '>', 0))),
             ]);
+    }
+
+    private function stockSummary(): string
+    {
+        $counts = $this->ownerRecord->lines()->toBase()
+            ->selectRaw('count(*) as total')
+            ->selectRaw('count(case when status = ? then 1 end) as critical', ['critical'])
+            ->selectRaw('count(case when po_qty > 0 then 1 end) as needs_po')
+            ->first();
+
+        return number_format($counts->total, 0, ',', '.').' baris · '
+            .number_format($counts->critical, 0, ',', '.').' kritis · '
+            .number_format($counts->needs_po, 0, ',', '.').' perlu PO';
     }
 
     /**

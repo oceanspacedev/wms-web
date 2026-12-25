@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\TrackingOrders\Tables;
 
+use App\Filament\Resources\Corrections\Actions\CorrectionDeleteActions;
 use App\Filament\Resources\TrackingOrders\Actions\DataPengirimanAction;
 use App\Filament\Resources\TrackingOrders\Actions\MatchResolutionActions;
 use App\Filament\Resources\TrackingOrders\Actions\VerifyNotaAction;
@@ -10,7 +11,6 @@ use App\Models\BadanUsaha;
 use App\Models\TrackingOrder;
 use App\Models\TrackingOrderRevision;
 use Filament\Actions\BulkActionGroup;
-use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
@@ -198,7 +198,7 @@ class TrackingOrdersTable
             ->toolbarActions([
                 BulkActionGroup::make([
                     VerifyNotaAction::makeBulk(),
-                    DeleteBulkAction::make(),
+                    CorrectionDeleteActions::bulk(),
                 ]),
             ]);
     }

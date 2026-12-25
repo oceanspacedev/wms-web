@@ -7,7 +7,6 @@ use App\Models\StockMutation;
 use App\Models\StockMutationItem;
 use App\Services\StockMutationExporter;
 use App\Services\StockMutationService;
-use BackedEnum;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Forms\Components\Hidden;
@@ -18,8 +17,8 @@ use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Support\Enums\Alignment;
-use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Columns\ViewColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
@@ -37,8 +36,6 @@ class MutationsRelationManager extends RelationManager
 
     protected static ?string $title = 'Dokumen Mutasi';
 
-    protected static string|BackedEnum|null $icon = Heroicon::OutlinedDocumentText;
-
     public function isReadOnly(): bool
     {
         return true;
@@ -48,31 +45,47 @@ class MutationsRelationManager extends RelationManager
     {
         return $table
             ->recordTitleAttribute('number')
+            ->stackedOnMobile()
+            ->searchPlaceholder('Cari dokumen atau gudang')
             // Judul sudah ada di tab, jadi tidak diulang di atas tabel
             ->heading(null)
+            ->description(fn (): ?string => $this->progressSummary())
             ->modifyQueryUsing(fn (Builder $query): Builder => $query->with('items')->withCount('items')->withSum('items', 'qty'))
             ->defaultSort('number')
-            ->emptyStateHeading('Belum ada dokumen mutasi')
-            ->emptyStateDescription('Setujui saran transfer, lalu pilih Aksi › Buat Dokumen Mutasi.')
+            ->paginated([25, 50, 100])
+            ->emptyStateIcon('heroicon-o-document-text')
+            ->emptyStateHeading(fn (): string => $this->hasSearchOrFilter() ? 'Dokumen tidak ditemukan' : 'Belum ada dokumen mutasi')
+            ->emptyStateDescription(fn (): string => $this->hasSearchOrFilter()
+                ? 'Coba kata kunci lain atau hapus filter status.'
+                : 'Dokumen mutasi dibuat dari saran transfer yang sudah disetujui.')
             ->columns([
                 TextColumn::make('number')
-                    ->label('No Dokumen')
-                    ->weight('bold')
-                    ->searchable()
-                    ->description(fn (StockMutation $record): string => $record->from_warehouse.' → '.$record->to_warehouse),
+                    ->label('Nomor dokumen')
+                    ->weight('medium')
+                    ->description(fn (StockMutation $record): ?string => $record->region)
+                    ->searchable(['number', 'from_warehouse', 'to_warehouse']),
+                ViewColumn::make('route')
+                    ->label('Rute transfer')
+                    ->state(fn (StockMutation $record): array => [
+                        'from' => $record->from_warehouse,
+                        'to' => $record->to_warehouse,
+                    ])
+                    ->view('filament.stock-allocations.transfer-route'),
                 TextColumn::make('items_sum_qty')
-                    ->label('Isi')
-                    ->formatStateUsing(fn ($state): string => number_format((int) $state, 0, ',', '.').' unit')
+                    ->label('Unit')
+                    ->numeric(locale: 'id')
+                    ->weight('semibold')
                     ->description(fn (StockMutation $record): string => $record->items_count.' SKU')
-                    ->alignment(Alignment::End),
+                    ->alignment(Alignment::Center),
                 TextColumn::make('status')
                     ->label('Status')
+                    ->alignment(Alignment::Center)
                     ->badge()
                     ->formatStateUsing(fn (StockMutation $record): string => $record->hasDifference() ? 'Diterima, ada selisih' : $record->statusLabel())
                     ->color(fn (StockMutation $record): string => $record->hasDifference() ? 'danger' : (StockMutation::STATUS_COLORS[$record->status] ?? 'gray'))
                     ->description(fn (StockMutation $record): ?string => match ($record->status) {
-                        StockMutation::STATUS_SHIPPED => 'dikirim '.$record->shipped_at?->format('d/m H:i').($record->shipped_via ? ' · '.$record->shipped_via : ''),
-                        StockMutation::STATUS_RECEIVED => 'diterima '.$record->received_at?->format('d/m H:i'),
+                        StockMutation::STATUS_SHIPPED => $record->shipped_at?->format('d/m H:i').($record->shipped_via ? ' · '.$record->shipped_via : ''),
+                        StockMutation::STATUS_RECEIVED => $record->received_at?->format('d/m H:i'),
                         default => null,
                     }),
             ])
@@ -81,17 +94,17 @@ class MutationsRelationManager extends RelationManager
                     ->label('Status')
                     ->options(StockMutation::STATUS_LABELS),
             ])
+            ->recordActionsColumnLabel('Aksi')
             ->recordActions([
+                Action::make('items')
+                    ->label('Lihat Isi')
+                    ->link()
+                    ->modalHeading(fn (StockMutation $record): string => $record->number.' · '.$record->from_warehouse.' → '.$record->to_warehouse)
+                    ->modalContent(fn (StockMutation $record): HtmlString => $this->itemsTable($record))
+                    ->modalSubmitAction(false)
+                    ->modalCancelActionLabel('Tutup')
+                    ->modalWidth('3xl'),
                 ActionGroup::make([
-                    Action::make('items')
-                        ->label('Lihat Isi')
-                        ->icon('heroicon-o-list-bullet')
-                        ->modalHeading(fn (StockMutation $record): string => $record->number.' · '.$record->from_warehouse.' → '.$record->to_warehouse)
-                        ->modalContent(fn (StockMutation $record): HtmlString => $this->itemsTable($record))
-                        ->modalSubmitAction(false)
-                        ->modalCancelActionLabel('Tutup')
-                        ->modalWidth('3xl'),
-
                     Action::make('download')
                         ->label('Unduh Excel')
                         ->icon('heroicon-o-arrow-down-tray')
@@ -176,9 +189,36 @@ class MutationsRelationManager extends RelationManager
                         }),
                 ])
                     ->label('Aksi')
-                    ->tooltip('Pilihan Aksi')
+                    ->color('gray')
+                    ->tooltip('Aksi lainnya')
                     ->icon('heroicon-m-ellipsis-vertical'),
             ]);
+    }
+
+    private function hasSearchOrFilter(): bool
+    {
+        return filled($this->getTableSearch()) || filled($this->getTableFilterState('status')['value'] ?? null);
+    }
+
+    private function progressSummary(): ?string
+    {
+        $counts = $this->ownerRecord->mutations()->toBase()
+            ->selectRaw('status, count(*) as total')
+            ->groupBy('status')
+            ->pluck('total', 'status');
+
+        if ($counts->isEmpty()) {
+            return null;
+        }
+
+        $summary = [$counts->sum().' dokumen'];
+        foreach (StockMutation::STATUS_LABELS as $status => $label) {
+            if (isset($counts[$status])) {
+                $summary[] = $counts[$status].' '.strtolower($label);
+            }
+        }
+
+        return implode(' · ', $summary);
     }
 
     private function canManage(): bool

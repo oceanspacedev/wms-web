@@ -5,8 +5,10 @@ namespace App\Services;
 use DateTimeImmutable;
 
 /**
- * Laporan ERP "[XRSTOK02] Laporan Stock Opname Worksheet": satu baris saldo per gudang × barang (kolom No terisi),
- * diikuti baris IMEI tanpa nomor. Judul kolom diulang di tengah file (per halaman cetak) dan dilewati.
+ * Laporan stok ERP:
+ * - "[XRSTOK02] Laporan Stock Opname Worksheet": baris saldo per gudang × barang (kolom No terisi) diikuti baris IMEI.
+ * - "Mast, Items per Gudang": satu baris saldo per gudang × barang dengan Jenis Item ("S" stok, "F" aktiva tetap).
+ * Judul kolom yang diulang per halaman cetak dan baris footer dilewati.
  */
 class StockReportReader
 {
@@ -16,13 +18,17 @@ class StockReportReader
      * @var array<string, string>
      */
     private const HEADERS = [
+        'jenis item' => 'item_type',
         'kode' => 'warehouse',
+        'kode gudang' => 'warehouse',
         'nama gudang' => 'warehouse_name',
         'kode item' => 'sku',
+        'kode stock' => 'sku',
         'nama barang' => 'name',
         'family' => 'brand',
         'sort code' => 'sort_code',
         'saldo akhir' => 'qty',
+        'qty akhir' => 'qty',
     ];
 
     public function __construct(private XlsxReader $reader) {}
@@ -50,15 +56,11 @@ class StockReportReader
             $rowNumber = (int) ($cells['_row'] ?? 0);
             unset($cells['_row']);
 
+            if ($stockDate === null) {
+                $stockDate = $this->extractDate($cells);
+            }
+
             if ($map === null) {
-                $title = trim((string) ($cells['A'] ?? ''));
-
-                // "Per Tanggal: 27/10/2026"
-                if (preg_match('/Per\s+Tanggal\s*:\s*(\d{2}\/\d{2}\/\d{4})/i', $title, $match) === 1) {
-                    $date = DateTimeImmutable::createFromFormat('!d/m/Y', $match[1]);
-                    $stockDate = $date !== false ? $date->format('Y-m-d') : null;
-                }
-
                 $map = $this->headerMap($cells);
 
                 if ($map === null && $rowNumber >= 20) {
@@ -68,12 +70,21 @@ class StockReportReader
                 continue;
             }
 
-            // Baris IMEI (tanpa nomor) dan judul kolom yang terulang
-            if (! is_numeric(trim((string) ($cells[$map['no']] ?? '')))) {
+            $value = fn (string $field): string => trim((string) ($cells[$map[$field]] ?? ''));
+
+            if ($map['no'] !== '') {
+                // Baris IMEI (tanpa nomor) dan judul kolom yang terulang
+                if (! is_numeric($value('no'))) {
+                    continue;
+                }
+            } elseif ($map['item_type'] !== '') {
+                // Lewati aktiva tetap (F), baris total, footer, dan judul kolom yang terulang
+                if (strtoupper($value('item_type')) !== 'S') {
+                    continue;
+                }
+            } elseif (! is_numeric($value('qty'))) {
                 continue;
             }
-
-            $value = fn (string $field): string => trim((string) ($cells[$map[$field]] ?? ''));
 
             if ($value('warehouse') === '' || $value('sku') === '') {
                 continue;
@@ -115,12 +126,34 @@ class StockReportReader
             }
         }
 
-        foreach (['no', 'warehouse', 'sku', 'qty'] as $required) {
+        foreach (['warehouse', 'sku', 'qty'] as $required) {
             if (! isset($map[$required])) {
                 return null;
             }
         }
 
-        return $map + ['warehouse_name' => '', 'name' => '', 'brand' => '', 'sort_code' => ''];
+        return $map + ['no' => '', 'item_type' => '', 'warehouse_name' => '', 'name' => '', 'brand' => '', 'sort_code' => ''];
+    }
+
+    /**
+     * Ambil tanggal posisi stok dari baris "Per Tanggal: 27/10/2026" atau footer "Printed: 18/12/2026 07:22:28".
+     *
+     * @param  array<string, string>  $cells
+     */
+    private function extractDate(array $cells): ?string
+    {
+        $text = trim((string) ($cells['A'] ?? ''));
+
+        if ($text === '') {
+            return null;
+        }
+
+        if (preg_match('/(?:Per\s+Tanggal|Printed)\s*:\s*(\d{2}\/\d{2}\/\d{4})/i', $text, $match) === 1) {
+            $date = DateTimeImmutable::createFromFormat('!d/m/Y', $match[1]);
+
+            return $date !== false ? $date->format('Y-m-d') : null;
+        }
+
+        return null;
     }
 }

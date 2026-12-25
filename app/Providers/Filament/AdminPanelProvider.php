@@ -4,6 +4,8 @@ namespace App\Providers\Filament;
 
 use App\Filament\Pages\Auth\EditProfile;
 use App\Filament\Pages\Auth\Login;
+use App\Filament\Resources\PurchaseOrders\Pages\ListPurchaseOrders;
+use App\Filament\Resources\PurchaseOrders\Pages\ViewPurchaseOrder;
 use Apriansyahrs\MekayaTheme\MekayaPlugin;
 use BezhanSalleh\FilamentShield\FilamentShieldPlugin;
 use Filament\Http\Middleware\Authenticate;
@@ -57,6 +59,11 @@ class AdminPanelProvider extends PanelProvider
                 PanelsRenderHook::BODY_END,
                 fn () => view('filament.table-sticky-scrollbar'),
             )
+            ->renderHook(
+                PanelsRenderHook::PAGE_END,
+                fn () => view('filament.purchase-orders.photo-viewer'),
+                scopes: [ListPurchaseOrders::class, ViewPurchaseOrder::class],
+            )
             ->discoverResources(in: app_path('Filament/Resources'), for: 'App\Filament\Resources')
             ->discoverPages(in: app_path('Filament/Pages'), for: 'App\Filament\Pages')
             ->pages([
@@ -65,6 +72,7 @@ class AdminPanelProvider extends PanelProvider
             ->navigationGroups([
                 'Logistik & Ekspedisi',
                 'Tracking Order',
+                'Retur',
                 'Ekspedisi',
                 'Audit',
                 'Master Data',

@@ -4,8 +4,10 @@ namespace Tests\Feature;
 
 use App\Filament\Resources\StockAllocations\Pages\ViewStockAllocation;
 use App\Filament\Resources\StockAllocations\RelationManagers\TransfersRelationManager;
+use App\Models\BadanUsaha;
 use App\Models\CsaImport;
 use App\Models\CsaImportItem;
+use App\Models\CsaShipment;
 use App\Models\StockAllocation;
 use App\Models\StockAllocationTransfer;
 use App\Models\User;
@@ -150,6 +152,176 @@ class StockReportAllocationTest extends TestCase
         $this->allocate([['GMBDG', 'FG-1', self::CAMON, 'ANDROID', 10]]);
     }
 
+    public function test_stock_report_prefers_sales_import_for_the_selected_badan_usaha(): void
+    {
+        $msi = BadanUsaha::firstOrCreate(['nama' => 'PT. MEDIA SELULAR INDONESIA'], ['is_active' => true]);
+        $top = BadanUsaha::firstOrCreate(['nama' => 'CV. TOP SELULAR'], ['is_active' => true]);
+
+        $msiSales = $this->salesUpload([['GMBDG', 'FG-1', self::CAMON, 300]]);
+        CsaShipment::create([
+            'csa_import_id' => $msiSales->id,
+            'source' => CsaShipment::SOURCE_CSA,
+            'no_sj' => 'SJ-MSI-1',
+            'badan_usaha' => $msi->nama,
+            'badan_usaha_id' => $msi->id,
+            'kode_gudang' => 'GMBDG',
+            'target_sheet' => 'BANDUNG',
+            'qty_unit' => 300,
+            'total_nominal_sj' => 300000000,
+        ]);
+
+        // Laporan CV. TOP SELULAR diupload belakangan (id lebih baru)
+        $topSales = $this->salesUpload([['GMBDG', 'FG-1', self::CAMON, 60]]);
+        CsaShipment::create([
+            'csa_import_id' => $topSales->id,
+            'source' => CsaShipment::SOURCE_CSA,
+            'no_sj' => 'SJ-TOP-1',
+            'badan_usaha' => $top->nama,
+            'badan_usaha_id' => $top->id,
+            'kode_gudang' => 'GMBDG',
+            'target_sheet' => 'BANDUNG',
+            'qty_unit' => 60,
+            'total_nominal_sj' => 60000000,
+        ]);
+
+        $path = $this->stockReport([['GMBDG', 'FG-1', self::CAMON, 'ANDROID', 10]]);
+
+        try {
+            $allocation = app(StockAllocationService::class)->import(
+                $path,
+                'Stok MSI',
+                'stok_msi.xlsx',
+                30,
+                2,
+                null,
+                true,
+                $msi->id,
+            );
+        } finally {
+            @unlink($path);
+        }
+
+        $this->assertSame($msi->id, $allocation->badan_usaha_id);
+        $this->assertSame($msiSales->id, $allocation->sales_import_id);
+        $this->assertSame(300, $allocation->lines()->where('warehouse', 'GMBDG')->sole()->sales_qty);
+    }
+
+    public function test_mast_items_per_gudang_stock_report_is_imported_and_skips_fixed_assets_and_accessories(): void
+    {
+        $camonPro = 'TECNO - CAMON 50 PRO 5G CN7C 8/256 - N - NEBULA TITANIUM';
+        $megapad = 'TECNO - MEGAPAD SE 2 - T1002 4/128 - N - IRIS PURPLE';
+        $samsung = 'HP SAMSUNG (WJ) GALAXY A07 A075 4GB 64GB CP BLACK';
+
+        $sales = $this->salesUpload([
+            ['GMBDG', 'FG2-02676', $camonPro, 300],
+            ['GMCRB', 'FG2-02676', $camonPro, 30],
+            ['GMBDG', 'FG2-02853', $megapad, 60],
+            ['GMBDG', '23792126', $samsung, 90],
+        ]);
+
+        // Pastikan laporan penjualan yang hanya berisi aksesoris (tanpa unit) tidak dipilih
+        $accessoriesOnly = CsaImport::create([
+            'file_name' => 'penjualan_acc.xlsx',
+            'file_path' => '/tmp/penjualan_acc.xlsx',
+            'report_type' => CsaImport::REPORT_SALES,
+            'period_start' => '2026-11-01',
+            'period_end' => '2026-12-10',
+            'status' => 'completed',
+        ]);
+        CsaImportItem::create([
+            'csa_import_id' => $accessoriesOnly->id,
+            'kode_gudang' => 'GMBDG',
+            'nama_gudang' => 'GUDANG GMBDG',
+            'kode_barang' => 'ACC-1',
+            'nama_barang' => 'FREEGIFT - GIFT - CABLE',
+            'model' => 'FREEGIFT - GIFT - CABLE',
+            'brand' => 'ACC',
+            'is_unit' => false,
+            'qty' => 50,
+            'nominal' => 500000,
+        ]);
+
+        $path = $this->mastItemsPerGudangReport([
+            ['S', 'GMBDG', 'FG2-02676', $camonPro, 'TECNO', 10],
+            ['S', '#HPMBDG', 'FG2-02676', $camonPro, 'TECNO', 20],
+            ['S', 'GMCRB', 'FG2-02676', $camonPro, 'TECNO', 100],
+            ['S', 'GMBDG', 'FG2-02853', $megapad, 'TECNO', 15],
+            ['S', 'GMBDG', '23792126', $samsung, 'SAMSUNG', 12],
+            // Harus dilewati: aktiva tetap (F), inventaris, laptop, keyboard, dan freegift
+            ['F', 'GMBDG', 'AT-0001', self::CAMON, 'TECNO', 5],
+            ['S', 'GMBDG', 'AT-0002', 'HP INVENTARIS TECNO SPARK GO 2 4/128 INKY BLACK', '-', 2],
+            ['S', 'GMBDG', 'FG2-01059', 'TECNO - LAPTOP - MEGABOOK K15SDA 8/512 (R5-7430U) - SILVER', 'TECNO', 4],
+            ['S', 'GMBDG', 'FG3-00097', 'MOTOPAD - KEYBOARD - ZG38C07097 IDEA TAB - NEO', 'MOTOPAD', 8],
+            ['S', 'GMBDG', 'ACC-20387', 'FREEGIFT - GIFT - TWS CN5 CAMON 50', 'GIFT', 50],
+        ]);
+
+        try {
+            $allocation = app(StockAllocationService::class)->import(
+                $path,
+                'STOCK_MSI_18122026',
+                'STOCK_MSI_18122026.xlsx',
+                30,
+                2,
+                null,
+            );
+        } finally {
+            @unlink($path);
+        }
+
+        $this->assertSame('2026-12-18', $allocation->stock_date->format('Y-m-d'));
+        $this->assertTrue($allocation->usesStockReport());
+        $this->assertSame($sales->id, $allocation->sales_import_id);
+
+        $bandungCamon = $allocation->lines()->where('warehouse', 'GMBDG')->where('sku', 'FG2-02676')->sole();
+        $this->assertSame(10, $bandungCamon->stock);
+        $this->assertSame(20, $bandungCamon->incoming);
+        $this->assertSame(300, $bandungCamon->sales_qty);
+
+        $this->assertSame(15, $allocation->lines()->where('warehouse', 'GMBDG')->where('sku', 'FG2-02853')->sole()->stock);
+        $this->assertSame(12, $allocation->lines()->where('warehouse', 'GMBDG')->where('sku', '23792126')->sole()->stock);
+        $this->assertSame(70, $this->transfer($allocation, 'GMCRB', 'GMBDG', 'FG2-02676')->qty);
+
+        $this->assertFalse($allocation->lines()->whereIn('sku', ['AT-0001', 'AT-0002', 'FG2-01059', 'FG3-00097', 'ACC-20387'])->exists());
+    }
+
+    public function test_transfers_can_be_filtered_by_brand(): void
+    {
+        $tecnoName = 'TECNO - HP 4G - CAMON 50 - CN5 8/128 - N - NEBULA TITANIUM';
+        $itelName = 'ITEL - HP 4G - A100C 3/64 - BLACK';
+
+        $this->salesUpload([
+            ['GMBDG', 'FG-TECNO', $tecnoName, 300],
+            ['GMBDG', 'FG-ITEL', $itelName, 300],
+        ]);
+
+        $path = $this->mastItemsPerGudangReport([
+            ['S', 'GMBDG', 'FG-TECNO', $tecnoName, 'TECNO', 10],
+            ['S', 'GMCRB', 'FG-TECNO', $tecnoName, 'TECNO', 100],
+            ['S', 'GMBDG', 'FG-ITEL', $itelName, 'ITEL', 10],
+            ['S', 'GMCRB', 'FG-ITEL', $itelName, 'ITEL', 100],
+        ]);
+
+        try {
+            $allocation = app(StockAllocationService::class)->import($path, 'Stok Brand', 'stok_brand.xlsx', 30, 2, null);
+        } finally {
+            @unlink($path);
+        }
+
+        $tecnoTransfer = $this->transfer($allocation, 'GMCRB', 'GMBDG', 'FG-TECNO');
+        $itelTransfer = $this->transfer($allocation, 'GMCRB', 'GMBDG', 'FG-ITEL');
+
+        $this->actingAsAdmin();
+
+        Livewire::test(TransfersRelationManager::class, ['ownerRecord' => $allocation, 'pageClass' => ViewStockAllocation::class])
+            ->assertCanSeeTableRecords([$tecnoTransfer, $itelTransfer])
+            ->filterTable('brand', 'TECNO')
+            ->assertCanSeeTableRecords([$tecnoTransfer])
+            ->assertCanNotSeeTableRecords([$itelTransfer])
+            ->filterTable('brand', 'ITEL')
+            ->assertCanSeeTableRecords([$itelTransfer])
+            ->assertCanNotSeeTableRecords([$tecnoTransfer]);
+    }
+
     /**
      * Upload penjualan 1–30 Oktober yang sudah diproses: [kode gudang, kode barang, nama barang, qty].
      *
@@ -233,6 +405,49 @@ class StockReportAllocationTest extends TestCase
             $writer->addRow(Row::fromValues([$index + 1, $warehouse, 'GUDANG '.$warehouse, $sku, $name, 'TECNO', $sortCode, null, 1000000, null, null, 'UNT', $qty]));
             $writer->addRow(Row::fromValues([null, $warehouse, 'GUDANG '.$warehouse, $sku, $name, null, null, '35874651052747'.$index, 1000000, 0, 46321, null, 1]));
         }
+
+        $writer->close();
+
+        return $path;
+    }
+
+    /**
+     * File .xlsx berformat "Mast, Items per Gudang": tanpa kolom No & Sort Code, dengan kolom Jenis Item (S/F)
+     * dan tanggal cetak "Printed: DD/MM/YYYY HH:MM:SS" di akhir sheet.
+     *
+     * @param  list<array{0: string, 1: string, 2: string, 3: string, 4: string, 5: int}>  $rows
+     */
+    private function mastItemsPerGudangReport(array $rows): string
+    {
+        $path = sys_get_temp_dir().DIRECTORY_SEPARATOR.uniqid('mast_items_gudang_').'.xlsx';
+        $header = ['Jenis Item', 'Kode Gudang', 'Kode Stock', 'Nama Barang', 'Family', 'Disc', 'Qty Akhir', 'Note'];
+
+        $writer = new Writer;
+        $writer->openToFile($path);
+        $writer->getCurrentSheet()->setName('Sheet1');
+
+        foreach ([
+            'PT Media Selular Indonesia',
+            'Jl. Tuparev Kertawinangun',
+            '-',
+            '',
+            'Mast, Items per Gudang',
+            'User Filter : uf_doStr("NQAKHIR", ">", "0")',
+        ] as $line) {
+            $writer->addRow(Row::fromValues([$line]));
+        }
+
+        $writer->addRow(Row::fromValues($header));
+
+        $total = 0;
+        foreach ($rows as [$itemType, $warehouse, $sku, $name, $family, $qty]) {
+            $writer->addRow(Row::fromValues([$itemType, $warehouse, $sku, $name, $family, 0, $qty, '']));
+            $total += $qty;
+        }
+
+        $writer->addRow(Row::fromValues(['', '', '', '', '', '', $total, '']));
+        $writer->addRow(Row::fromValues(['(Satu atau beberapa record telah di-filter)']));
+        $writer->addRow(Row::fromValues(['Printed: 18/12/2026 07:22:28']));
 
         $writer->close();
 

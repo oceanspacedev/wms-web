@@ -3,6 +3,7 @@
 namespace App\Http\Resources\Api\V1;
 
 use App\Models\PurchaseOrder;
+use App\Models\User;
 use App\Support\MediaUrl;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -15,6 +16,16 @@ use Illuminate\Support\Str;
  */
 class PurchaseOrderResource extends JsonResource
 {
+    /** Hanya detail dan jawaban perbaikan yang membawa kunci correction dan arsip_purchase_orders, tidak di daftar. */
+    private ?User $correctionViewer = null;
+
+    public function withCorrection(User $viewer): static
+    {
+        $this->correctionViewer = $viewer;
+
+        return $this;
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -69,6 +80,12 @@ class PurchaseOrderResource extends JsonResource
             'created_at' => $this->created_at?->toISOString(),
             /** Waktu diubah (ISO 8601). @var string|null */
             'updated_at' => $this->updated_at?->toISOString(),
+            /** PO di SCM Arsip yang dipilih. Hanya di detail. @var list<array{program_id: string, no_po: string|null}> */
+            'arsip_purchase_orders' => $this->when($this->correctionViewer !== null, fn (): array => $this->resource->arsipLinks()->orderBy('id')->get()
+                ->map(fn ($link): array => ['program_id' => $link->arsip_program_id, 'no_po' => $link->po_sj_number])
+                ->all()),
+            /** Perbaikan: boleh diubah, penyetuju, yang menunggu, dan riwayat. Hanya di detail. */
+            'correction' => $this->when($this->correctionViewer !== null, fn (): array => CorrectionSummary::for($this->resource, $this->correctionViewer)),
         ];
     }
 

@@ -23,11 +23,15 @@ class CreatePurchaseOrderRequest extends FormRequest
      */
     public function rules(): array
     {
-        $photo = ['image', 'mimes:jpeg,png,jpg,webp,heic', 'max:12288'];
+        // SCM Arsip only takes JPG/PNG/PDF, and the app always sends JPEG, so other types are refused here, not later.
+        $photo = ['image', 'mimes:jpeg,png,jpg', 'max:12288'];
 
         return [
             // The warehouse knows the DO, not the PO: no_po is filled only when the DO prints it.
-            'no_po' => ['nullable', 'string', 'max:100', 'unique:purchase_orders,no_po'],
+            // One PO arrives in several DOs, so the same no_po may be received more than once.
+            'no_po' => ['nullable', 'string', 'max:100'],
+            // The PO chosen from SCM Arsip; its photos are forwarded there.
+            'arsip_program_id' => ['nullable', 'string', 'max:100'],
             'no_do' => ['required', 'string', 'max:100', 'unique:purchase_orders,no_do'],
             'nama_supplier' => ['required', 'string', 'max:255'],
             'tanggal_do' => ['nullable', 'date'],
@@ -59,7 +63,6 @@ class CreatePurchaseOrderRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'no_po.unique' => 'Nomor Purchase Order (PO) sudah terdaftar di sistem.',
             'no_do.required' => 'Nomor DO / surat jalan supplier wajib diisi.',
             'no_do.unique' => 'DO ini sudah pernah dicatat diterima.',
             'nama_supplier.required' => 'Nama supplier wajib diisi.',
@@ -67,10 +70,13 @@ class CreatePurchaseOrderRequest extends FormRequest
             'status_penerimaan.in' => 'Status penerimaan harus Lengkap, Kurang, atau Rusak.',
             'catatan_gudang.required_unless' => 'Catatan wajib diisi jika barang kurang atau rusak.',
             'foto_do.required' => 'Foto DO wajib diunggah.',
-            'foto_do.image' => 'File foto DO harus berupa gambar (JPG/PNG/WEBP).',
-            'foto_resi.image' => 'File foto resi harus berupa gambar (JPG/PNG/WEBP).',
+            'foto_do.image' => 'File foto DO harus berupa gambar (JPG/PNG).',
+            'foto_do.mimes' => 'File foto DO harus JPG atau PNG.',
+            'foto_resi.image' => 'File foto resi harus berupa gambar (JPG/PNG).',
+            'foto_resi.mimes' => 'File foto resi harus JPG atau PNG.',
             'foto_penerimaan.required' => 'Foto penerimaan barang wajib diunggah.',
-            'foto_penerimaan.image' => 'File foto penerimaan harus berupa gambar (JPG/PNG/WEBP).',
+            'foto_penerimaan.image' => 'File foto penerimaan harus berupa gambar (JPG/PNG).',
+            'foto_penerimaan.mimes' => 'File foto penerimaan harus JPG atau PNG.',
         ];
     }
 }

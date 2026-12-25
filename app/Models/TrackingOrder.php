@@ -2,18 +2,21 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\Correctable;
 use App\Models\Concerns\HasOwner;
 use App\Services\TrackingOrderShipmentSyncService;
+use App\Support\CorrectionField;
 use Illuminate\Database\Eloquent\Attributes\Scope;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Validation\Rule;
 
 class TrackingOrder extends Model
 {
-    use HasFactory, HasOwner;
+    use Correctable, HasFactory, HasOwner;
 
     /**
      * The attributes that are mass assignable.
@@ -163,6 +166,71 @@ class TrackingOrder extends Model
             parent::performDeleteOnModel();
             $sync->syncNoSj([$this->no_sj]);
         });
+    }
+
+    /**
+     * Kolom yang boleh diperbaiki pencatat. Kolom panel saja tidak bisa diubah dari aplikasi.
+     *
+     * @return array<string, CorrectionField>
+     */
+    public static function correctionFields(): array
+    {
+        $photo = ['image', 'mimes:jpeg,png,jpg,webp,heic', 'max:12288'];
+
+        return CorrectionField::keyed([
+            new CorrectionField('no_sj', 'No. SJ', needsApproval: true, required: true, rules: ['string', 'max:100'], normalizeUsing: self::normalizeNoSj(...)),
+            new CorrectionField('badan_usaha_id', 'Badan Usaha', CorrectionField::BADAN_USAHA, needsApproval: true, rules: ['integer', Rule::exists('badan_usahas', 'id')->where('is_active', true)]),
+            new CorrectionField('nama_dealer', 'Nama Dealer', needsApproval: true, required: true, rules: ['string', 'max:255']),
+            new CorrectionField('alamat_dealer', 'Alamat Dealer', rules: ['string', 'max:1000']),
+            new CorrectionField('jumlah_value_nota', 'Nilai Nota', CorrectionField::MONEY, needsApproval: true, rules: ['numeric', 'min:0']),
+            new CorrectionField('tanggal_nota', 'Tanggal Nota', CorrectionField::DATE, needsApproval: true, rules: ['date']),
+            new CorrectionField('tanggal_pengiriman', 'Tanggal Pengiriman', CorrectionField::DATE, needsApproval: true, rules: ['date']),
+            new CorrectionField('nama_penerima', 'Nama Penerima', needsApproval: true, required: true, rules: ['string', 'max:255']),
+            new CorrectionField('notes', 'Catatan Kurir', rules: ['string', 'max:1000']),
+            new CorrectionField('foto_nota_sj', 'Foto Nota', CorrectionField::PHOTO, needsApproval: true, required: true, rules: $photo, directory: 'tracking-orders/nota'),
+            new CorrectionField('foto_penerima', 'Foto Penerima', CorrectionField::PHOTO, needsApproval: true, required: true, rules: $photo, directory: 'tracking-orders/penerima'),
+            new CorrectionField('nama_pengirim', 'Nama Pengirim', needsApproval: true, panelOnly: true),
+            new CorrectionField('depo_id', 'Depo', CorrectionField::DEPO, needsApproval: true, panelOnly: true),
+            new CorrectionField('address', 'Alamat Serah Terima', needsApproval: true, panelOnly: true),
+            new CorrectionField('latitude', 'Latitude', CorrectionField::COORDINATE, needsApproval: true, panelOnly: true),
+            new CorrectionField('longitude', 'Longitude', CorrectionField::COORDINATE, needsApproval: true, panelOnly: true),
+        ]);
+    }
+
+    public function correctionLabel(): string
+    {
+        return "SJ {$this->no_sj}";
+    }
+
+    public function correctionFileIdentifier(): ?string
+    {
+        return $this->no_sj;
+    }
+
+    /**
+     * Badan usaha yang dibetulkan orang tercatat dari aplikasi atau admin; foto nota baru dibaca ulang AI.
+     * Tautan Data Pengiriman dinilai ulang oleh event simpan model.
+     *
+     * @param  array<string, mixed>  $values
+     */
+    public function applyCorrection(array $values, string $channel): void
+    {
+        $this->forceFill($values);
+
+        if (array_key_exists('badan_usaha_id', $values)) {
+            $this->badan_usaha_source = match (true) {
+                $values['badan_usaha_id'] === null => null,
+                $channel === Correction::CHANNEL_APP => BadanUsaha::SOURCE_APP,
+                default => BadanUsaha::SOURCE_ADMIN,
+            };
+        }
+
+        if (array_key_exists('foto_nota_sj', $values)) {
+            $this->nota_verified_at = null;
+            $this->nota_verification_status = null;
+        }
+
+        $this->save();
     }
 
     /**

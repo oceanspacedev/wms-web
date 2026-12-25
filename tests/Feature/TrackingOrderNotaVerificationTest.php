@@ -402,7 +402,7 @@ class TrackingOrderNotaVerificationTest extends TestCase
         $order->forceFill(['badan_usaha_id' => BadanUsaha::query()->where('kode', 'MSI')->sole()->id, 'badan_usaha_source' => BadanUsaha::SOURCE_CSA_MATCH])->saveQuietly();
 
         Livewire::test(EditTrackingOrder::class, ['record' => $order->getRouteKey()])
-            ->fillForm(['badan_usaha_id' => $top->id])
+            ->fillForm(['badan_usaha_id' => $top->id, 'correction_reason' => 'Kop nota menunjukkan TOP'])
             ->call('save')
             ->assertHasNoFormErrors();
 

@@ -2,10 +2,12 @@
 
 namespace App\Filament\Resources\PurchaseOrders\Schemas;
 
-use Filament\Infolists\Components\ImageEntry;
+use App\Filament\Resources\PurchaseOrders\Tables\PurchaseOrdersTable;
+use App\Models\PurchaseOrder;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\View;
 use Filament\Schemas\Schema;
 
 class PurchaseOrderInfolist
@@ -30,6 +32,14 @@ class PurchaseOrderInfolist
                                     ->copyable()
                                     ->placeholder('-'),
                             ]),
+
+                        TextEntry::make('arsip_status')
+                            ->label('Arsip SCM')
+                            ->state(fn (PurchaseOrder $record): string => $record->arsipStatus())
+                            ->badge()
+                            ->formatStateUsing(fn (string $state): string => PurchaseOrdersTable::ARSIP_STATUS_LABELS[$state])
+                            ->color(fn (string $state): string => PurchaseOrdersTable::ARSIP_STATUS_COLORS[$state])
+                            ->helperText(fn (PurchaseOrder $record): ?string => $record->arsipErrors()),
 
                         Grid::make(2)
                             ->schema([
@@ -125,20 +135,8 @@ class PurchaseOrderInfolist
                             ->placeholder('-')
                             ->columnSpanFull(),
 
-                        Grid::make(3)
-                            ->schema([
-                                ImageEntry::make('foto_do')
-                                    ->label('Foto DO')
-                                    ->placeholder('Tidak ada lampiran'),
-
-                                ImageEntry::make('foto_resi')
-                                    ->label('Foto Resi')
-                                    ->placeholder('Tidak ada resi'),
-
-                                ImageEntry::make('foto_penerimaan')
-                                    ->label('Foto Penerimaan')
-                                    ->placeholder('Tidak ada lampiran'),
-                            ]),
+                        View::make('filament.purchase-orders.photos')
+                            ->columnSpanFull(),
                     ]),
             ]);
     }

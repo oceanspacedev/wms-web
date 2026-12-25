@@ -25,4 +25,12 @@ class Rupiah
 
         return (float) (preg_replace('/\D/', '', $number) ?: 0);
     }
+
+    /**
+     * Nominal siap tampil tanpa sen: "Rp 20.244.000".
+     */
+    public static function format(float $value): string
+    {
+        return 'Rp '.number_format($value, 0, ',', '.');
+    }
 }

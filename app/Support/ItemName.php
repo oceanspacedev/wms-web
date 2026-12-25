@@ -17,7 +17,12 @@ class ItemName
     {
         $parts = array_map('trim', explode(' - ', $name));
         $hasUnitType = count($parts) >= 3 && preg_match('/^(HP|TAB|TABLET)\b/i', $parts[1]) === 1;
-        $isUnit = $hasUnitType || in_array(strtoupper(trim($sortCode)), ['ANDROID', 'EXCLUSIVE'], true);
+        $isUnitPrefix = preg_match('/^HP\s+(?!INVENTARIS\b)/i', $name) === 1;
+        $isUnitModel = count($parts) >= 3
+            && preg_match('/^(FREEGIFT|GIFT|ACC|ACCESSORIES|WATCH|SMART\s*WATCH|TWS|TRUE\s+WIRELESS|WIRELESS|POWERBANK|CHARGER|EARPHONE|DATA\s+CABLE|MICRO\s*SD|BAG|SHOW\s+CABINET)\b/i', $parts[0]) !== 1
+            && preg_match('/^(ACC|ACCESSORIES|GIFT|FREEGIFT|LAPTOP|KEYBOARD|DATA\s+CABLE|CHARGER|EARPHONE|WATCH|SW|CASE|BAG|POWERBANK)\b/i', $parts[1]) !== 1
+            && preg_match('/\b\d+\s*\/\s*\d+\b/', $name) === 1;
+        $isUnit = $hasUnitType || $isUnitPrefix || $isUnitModel || in_array(strtoupper(trim($sortCode)), ['ANDROID', 'EXCLUSIVE'], true);
 
         if (! $hasUnitType) {
             return [$name, null, $isUnit];

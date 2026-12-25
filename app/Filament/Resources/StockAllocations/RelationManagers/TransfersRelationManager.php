@@ -8,7 +8,6 @@ use App\Models\StockAllocationLine;
 use App\Models\StockAllocationTransfer;
 use App\Models\StockMutation;
 use App\Services\StockAllocationService;
-use BackedEnum;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\BulkAction;
@@ -17,15 +16,16 @@ use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Support\Enums\Alignment;
-use Filament\Support\Enums\IconPosition;
 use Filament\Support\Enums\Width;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Columns\ViewColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\HtmlString;
 use RuntimeException;
 
 /**
@@ -39,8 +39,6 @@ class TransfersRelationManager extends RelationManager
 
     protected static ?string $title = 'Saran Transfer';
 
-    protected static string|BackedEnum|null $icon = Heroicon::OutlinedArrowsRightLeft;
-
     public function isReadOnly(): bool
     {
         return true;
@@ -50,6 +48,8 @@ class TransfersRelationManager extends RelationManager
     {
         return $table
             ->recordTitleAttribute('product_name')
+            ->stackedOnMobile()
+            ->searchPlaceholder('Cari produk atau SKU')
             // Judul sudah ada di tab, jadi tidak diulang di atas tabel
             ->heading(null)
             ->modifyQueryUsing(fn (Builder $query): Builder => $query->with(['fromLine', 'toLine', 'mutation']))
@@ -59,40 +59,46 @@ class TransfersRelationManager extends RelationManager
             // Posisi pekerjaan dalam satu baris, mis. "53 saran · 1 disetujui · 52 belum disetujui"
             ->description(fn (): string => $this->progressSummary())
             ->columns([
-                // Teks seperlunya: kode SKU & region muncul saat kursor diarahkan ke nama produk
                 TextColumn::make('product_name')
                     ->label('Produk')
-                    ->tooltip(fn (StockAllocationTransfer $record): string => $record->sku.' · '.$record->region)
+                    ->weight('medium')
+                    ->description(fn (StockAllocationTransfer $record): string => $record->sku.' · '.$record->region)
                     ->searchable(['product_name', 'sku'])
                     ->wrap(),
-                // Dibaca seperti kalimat: kirim dari → ke; klik baris untuk membuka kotak penjelasan hitungan
-                TextColumn::make('route')
-                    ->label('Kirim')
-                    ->state(fn (StockAllocationTransfer $record): string => $record->from_warehouse.' → '.$record->to_warehouse)
-                    ->icon(Heroicon::OutlinedInformationCircle)
-                    ->iconPosition(IconPosition::After)
-                    ->iconColor('gray')
-                    ->weight('medium')
-                    ->description(fn (StockAllocationTransfer $record): string => $this->cover($record->fromLine, $record->from_warehouse).' · '.$this->cover($record->toLine, $record->to_warehouse)),
+                ViewColumn::make('route')
+                    ->label(new HtmlString('Rute transfer <span class="ms-2 text-xs font-normal text-gray-500 dark:text-gray-400">Sebelum → sesudah</span>'))
+                    ->state(fn (StockAllocationTransfer $record): array => [
+                        'from' => $record->from_warehouse,
+                        'to' => $record->to_warehouse,
+                        'fromCover' => $this->dosTransition($record->fromLine),
+                        'toCover' => $this->dosTransition($record->toLine),
+                    ])
+                    ->view('filament.stock-allocations.transfer-route'),
                 TextColumn::make('qty')
-                    ->label('Qty')
+                    ->label('Unit')
                     ->numeric(locale: 'id')
-                    ->weight('bold')
-                    ->alignment(Alignment::End)
+                    ->weight('semibold')
+                    ->alignment(Alignment::Center)
                     ->description(fn (StockAllocationTransfer $record): ?string => $record->qty !== $record->suggested_qty
                         ? 'saran '.$record->suggested_qty
                         : null)
                     ->sortable(),
                 // Satu status saja: sudah masuk dokumen mutasi → status dokumennya, belum → keputusan saran.
-                // Yang belum diputuskan cukup teks abu-abu; badge untuk yang sudah ada keputusan.
                 TextColumn::make('status')
                     ->label('Status')
+                    ->alignment(Alignment::Center)
                     ->state(fn (StockAllocationTransfer $record): string => $this->progress($record)['label'])
-                    ->badge(fn (StockAllocationTransfer $record): bool => $record->status !== StockAllocationTransfer::STATUS_PENDING)
+                    ->badge()
                     ->color(fn (StockAllocationTransfer $record): string => $this->progress($record)['color'])
                     ->description(fn (StockAllocationTransfer $record): ?string => $this->hasDocument($record) ? $record->mutation->number : null),
             ])
             ->filters([
+                SelectFilter::make('brand')
+                    ->label('Brand')
+                    ->options(fn (): array => $this->distinctBrands())
+                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
+                        ? $query->whereHas('toLine', fn (Builder $line): Builder => $line->where('brand', $data['value']))
+                        : $query),
                 SelectFilter::make('status')
                     ->label('Status')
                     ->options(StockAllocationTransfer::STATUS_LABELS),
@@ -106,6 +112,7 @@ class TransfersRelationManager extends RelationManager
                     ->label('Ke Gudang')
                     ->options(fn (): array => $this->distinct('to_warehouse')),
             ])
+            ->recordActionsColumnLabel('Aksi')
             ->recordActions([
                 ActionGroup::make([
                     Action::make('explain')
@@ -162,6 +169,9 @@ class TransfersRelationManager extends RelationManager
                         ->action(fn (StockAllocationTransfer $record) => $this->decide([$record], StockAllocationTransfer::STATUS_PENDING)),
                 ])
                     ->label('Aksi')
+                    ->view('filament.stock-allocations.transfer-actions')
+                    ->dropdown(fn (StockAllocationTransfer $record): bool => $record->status !== StockAllocationTransfer::STATUS_PENDING || ! $this->canDecide($record))
+                    ->color('gray')
                     ->tooltip('Pilihan Aksi')
                     ->icon('heroicon-m-ellipsis-vertical'),
             ])
@@ -210,19 +220,19 @@ class TransfersRelationManager extends RelationManager
         return ! $record?->isLocked() && (auth()->user()?->can('update', $this->ownerRecord) ?? false);
     }
 
-    /**
-     * Stok gudang cukup untuk berapa hari dalam bahasa biasa: "GMJKT cukup 19 hari", "GMSBY tidak laku", "GMPKU stok habis".
-     */
-    private function cover(?StockAllocationLine $line, string $warehouse): string
+    private function dosTransition(?StockAllocationLine $line): string
     {
-        return $warehouse.' '.match (true) {
-            $line === null => '–',
-            $line->dos_before === null => 'tidak laku',
-            $line->stock <= 0 => 'stok habis',
-            // Angka ribuan hari (stok banyak, lakunya sedikit) cukup dibaca "lebih dari setahun"
-            $line->dos_before > 365 => 'cukup > 1 tahun',
-            default => 'cukup '.StockAllocationResource::days($line->dos_before).' hari',
-        };
+        if ($line === null) {
+            return '–';
+        }
+
+        if ($line->dos_before === null) {
+            return 'Tidak laku';
+        }
+
+        $before = $line->stock <= 0 ? 'Habis' : StockAllocationResource::days($line->dos_before);
+
+        return $before.' → '.StockAllocationResource::days($line->dos_after).' hari';
     }
 
     private function hasDocument(StockAllocationTransfer $transfer): bool
@@ -339,11 +349,6 @@ class TransfersRelationManager extends RelationManager
         );
         $units = fn (int|float $value): string => number_format((float) $value, 0, ',', '.').' unit';
         $hub = fn (StockAllocationLine $line): string => $line->region === StockAllocationService::HUB_REGION ? ' (Pusat)' : '';
-        $formatDays = fn (?float $dos): string => match (true) {
-            $dos === null => 'Tidak laku',
-            $dos > 365 => '> 1 tahun',
-            default => StockAllocationResource::days($dos).' hari',
-        };
 
         $data = [
             'qtyLabel' => 'Kirim '.$units($transfer->qty),
@@ -380,20 +385,6 @@ class TransfersRelationManager extends RelationManager
         $dailySales = fn (StockAllocationLine $line): string => (float) $line->avg_daily_sales > 0
             ? $number((float) $line->avg_daily_sales).' / hari'
             : '0 / hari';
-        $dosTransition = function (StockAllocationLine $line, bool $isEmpty = false) use ($formatDays): string {
-            if ($line->dos_before === null) {
-                return 'Tidak laku';
-            }
-
-            $before = $isEmpty ? 'Habis' : $formatDays($line->dos_before);
-            $after = $formatDays($line->dos_after);
-
-            if ($before === $after) {
-                return $before;
-            }
-
-            return str_replace(' hari', '', $before).' → '.$after;
-        };
 
         $data['sourceInfo'] = $this->ownerRecord->usesStockReport()
             ? implode(' · ', array_filter([
@@ -437,7 +428,7 @@ class TransfersRelationManager extends RelationManager
             'bufferQty' => $units($fromTargetQty),
             'surplusQty' => '+'.$units($extra),
             'surplusCaption' => $fromLaku > 0 ? 'aman dikirim di atas buffer '.$fromTarget.' hari' : 'tidak ada penjualan, aman dipindahkan',
-            'dosTransition' => $dosTransition($from),
+            'dosTransition' => $this->dosTransition($from),
             'stockAfter' => $units($from->stockAfter()),
             'transfersTitle' => 'Dikirim ke',
             'transfersSummary' => count($outgoingItems).' gudang · '.$units($from->transfer_out),
@@ -453,7 +444,7 @@ class TransfersRelationManager extends RelationManager
             'dailySales' => $dailySales($to),
             'bufferQty' => $units($toTargetQty),
             'needQty' => '−'.$units($to->need_qty),
-            'dosTransition' => $dosTransition($to, $toStock <= 0 && $toIncoming <= 0),
+            'dosTransition' => $this->dosTransition($to),
             'stockAfter' => $units($to->stockAfter() + $toIncoming),
             'remainingPo' => $to->po_qty > 0 ? $units($to->po_qty) : null,
             'transfersTitle' => 'Diterima dari',
@@ -470,5 +461,20 @@ class TransfersRelationManager extends RelationManager
     private function distinct(string $column): array
     {
         return $this->ownerRecord->transfers()->distinct()->orderBy($column)->pluck($column, $column)->all();
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function distinctBrands(): array
+    {
+        return $this->ownerRecord->lines()
+            ->whereIn('id', $this->ownerRecord->transfers()->select('to_line_id'))
+            ->whereNotNull('brand')
+            ->where('brand', '!=', '')
+            ->distinct()
+            ->orderBy('brand')
+            ->pluck('brand', 'brand')
+            ->all();
     }
 }

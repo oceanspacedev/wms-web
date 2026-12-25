@@ -54,25 +54,22 @@ class ViewStockAllocation extends ViewRecord
     /**
      * Nama file bisa sangat panjang, jadi tidak ditampilkan di header (tetap terlihat di daftar Alokasi Stok).
      */
-    public function getSubheading(): ?string
+    public function getSubheading(): Htmlable
     {
         $record = $this->record;
 
         $hasCustomBrandTargets = (bool) ($record->use_brand_targets ?? false)
             && $record->lines()->whereNotNull('target_dos')->where('target_dos', '!=', $record->target_dos)->exists();
 
-        return implode(' · ', array_filter([
-            // Dari laporan stok ERP: tanggal posisi stok & periode penjualan yang dipakai sebagai angka laku
-            $record->usesStockReport() ? 'stok '.$record->stock_date->format('d/m/Y') : $record->created_at?->format('d/m/Y H:i'),
-            $record->sales_start && $record->sales_end
+        return view('filament.stock-allocations.summary', [
+            'company' => $record->badanUsaha?->nama,
+            'stockDate' => $record->usesStockReport() ? 'stok '.$record->stock_date->format('d/m/Y') : $record->created_at?->format('d/m/Y H:i'),
+            'salesPeriod' => $record->sales_start && $record->sales_end
                 ? 'laku '.$record->sales_start->format('d/m').'–'.$record->sales_end->format('d/m/Y').' ('.((int) $record->sales_start->diffInDays($record->sales_end) + 1).' hari)'
                 : null,
-            $record->warehouse_count.' gudang',
-            $record->sku_count.' SKU',
-            $hasCustomBrandTargets
-                ? 'target DOS per brand'
-                : 'target stok cukup '.$record->target_dos.' hari',
-        ]));
+            'scope' => $record->warehouse_count.' gudang · '.$record->sku_count.' SKU · '
+                .($hasCustomBrandTargets ? 'target DOS per brand' : 'target stok cukup '.$record->target_dos.' hari'),
+        ]);
     }
 
     /**
@@ -88,54 +85,55 @@ class ViewStockAllocation extends ViewRecord
 
     protected function getHeaderActions(): array
     {
+        $approveAll = Action::make('approveAll')
+            ->label('Setujui Semua Saran')
+            ->visible(fn (): bool => (auth()->user()?->can('update', $this->record) ?? false)
+                && $this->record->transfers()->where('status', StockAllocationTransfer::STATUS_PENDING)->exists())
+            ->requiresConfirmation()
+            ->modalHeading('Setujui Semua Saran Transfer')
+            ->modalDescription(fn (): string => 'Apakah Anda yakin ingin menyetujui seluruh '.$this->record->transfers()->where('status', StockAllocationTransfer::STATUS_PENDING)->count().' saran transfer yang belum diputuskan?')
+            ->modalSubmitActionLabel('Ya, Setujui Semua')
+            ->action(function (): void {
+                $pending = $this->record->transfers()->where('status', StockAllocationTransfer::STATUS_PENDING)->get();
+                app(StockAllocationService::class)->decide($this->record, $pending, StockAllocationTransfer::STATUS_APPROVED, auth()->id());
+
+                Notification::make()
+                    ->title($pending->count().' saran transfer berhasil disetujui')
+                    ->success()
+                    ->send();
+
+                $this->record->refresh();
+                $this->dispatch('stock-allocation-updated');
+            });
+
+        $createMutations = Action::make('createMutations')
+            ->label('Buat Dokumen Mutasi')
+            ->visible(fn (): bool => (auth()->user()?->can('update', $this->record) ?? false)
+                && $this->record->transfers()->where('status', StockAllocationTransfer::STATUS_APPROVED)->whereNull('stock_mutation_id')->exists())
+            ->requiresConfirmation()
+            ->modalHeading('Buat Dokumen Mutasi')
+            ->modalDescription('Saran yang sudah disetujui dikelompokkan per rute gudang. Setelah masuk dokumen, saran tersebut tidak bisa diubah lagi.')
+            ->modalSubmitActionLabel('Buat')
+            ->action(function (): void {
+                $mutations = app(StockMutationService::class)->createFromApproved($this->record, auth()->id());
+
+                Notification::make()
+                    ->title($mutations->count().' dokumen mutasi dibuat')
+                    ->body($mutations->pluck('number')->implode(', '))
+                    ->success()
+                    ->send();
+
+                $this->redirect(StockAllocationResource::getUrl('view', ['record' => $this->record, 'relation' => 2]));
+            });
+
+        $prioritizeMutations = $createMutations->isVisible();
+
         return [
+            $createMutations,
+            ...($prioritizeMutations ? [] : [$approveAll]),
             ActionGroup::make([
-                // Setujui seluruh saran transfer yang masih pending sekaligus
-                Action::make('approveAll')
-                    ->label('Setujui Semua Saran')
-                    ->icon('heroicon-o-check-badge')
-                    ->color('success')
-                    ->visible(fn (): bool => (auth()->user()?->can('update', $this->record) ?? false)
-                        && $this->record->transfers()->where('status', StockAllocationTransfer::STATUS_PENDING)->exists())
-                    ->requiresConfirmation()
-                    ->modalHeading('Setujui Semua Saran Transfer')
-                    ->modalDescription(fn (): string => 'Apakah Anda yakin ingin menyetujui seluruh '.$this->record->transfers()->where('status', StockAllocationTransfer::STATUS_PENDING)->count().' saran transfer yang belum diputuskan?')
-                    ->modalSubmitActionLabel('Ya, Setujui Semua')
-                    ->action(function (): void {
-                        $pending = $this->record->transfers()->where('status', StockAllocationTransfer::STATUS_PENDING)->get();
-                        app(StockAllocationService::class)->decide($this->record, $pending, StockAllocationTransfer::STATUS_APPROVED, auth()->id());
-
-                        Notification::make()
-                            ->title($pending->count().' saran transfer berhasil disetujui')
-                            ->success()
-                            ->send();
-
-                        $this->record->refresh();
-                        $this->dispatch('stock-allocation-updated');
-                    }),
-
-                // Saran yang disetujui → dokumen mutasi per rute (tab Dokumen Mutasi)
-                Action::make('createMutations')
-                    ->label('Buat Dokumen Mutasi')
-                    ->icon('heroicon-o-document-text')
-                    ->visible(fn (): bool => (auth()->user()?->can('update', $this->record) ?? false)
-                        && $this->record->transfers()->where('status', StockAllocationTransfer::STATUS_APPROVED)->whereNull('stock_mutation_id')->exists())
-                    ->requiresConfirmation()
-                    ->modalHeading('Buat Dokumen Mutasi')
-                    ->modalDescription('Saran yang sudah disetujui dikelompokkan per rute gudang. Setelah masuk dokumen, saran tersebut tidak bisa diubah lagi.')
-                    ->modalSubmitActionLabel('Buat')
-                    ->action(function (): void {
-                        $mutations = app(StockMutationService::class)->createFromApproved($this->record, auth()->id());
-
-                        Notification::make()
-                            ->title($mutations->count().' dokumen mutasi dibuat')
-                            ->body($mutations->pluck('number')->implode(', '))
-                            ->success()
-                            ->send();
-
-                        $this->redirect(StockAllocationResource::getUrl('view', ['record' => $this->record, 'activeRelationManager' => 2]));
-                    }),
-
+                ...($prioritizeMutations ? [$approveAll->icon('heroicon-o-check-badge')] : []),
+                ExportAllocationAction::make()->label('Ekspor Excel'),
                 Action::make('howItWorks')
                     ->label('Cara Hitung')
                     ->icon('heroicon-o-information-circle')
@@ -144,8 +142,6 @@ class ViewStockAllocation extends ViewRecord
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Tutup')
                     ->modalWidth(Width::Large),
-
-                ExportAllocationAction::make(),
 
                 // Sudah ada dokumen mutasi: saran tidak dihitung ulang supaya dokumennya tetap cocok
                 Action::make('recalculate')
@@ -201,10 +197,17 @@ class ViewStockAllocation extends ViewRecord
                     }),
 
                 // Sudah ada dokumen mutasi: tidak bisa dihapus (lihat StockAllocation::booted)
-                DeleteAction::make()
-                    ->hidden(fn (): bool => $this->record->mutations()->exists()),
+                ActionGroup::make([
+                    DeleteAction::make()
+                        ->label('Hapus Alokasi')
+                        ->modalHeading('Hapus alokasi stok?')
+                        ->modalDescription('Data alokasi dan semua saran transfernya akan dihapus permanen.')
+                        ->modalSubmitActionLabel('Hapus Alokasi')
+                        ->modalCancelActionLabel('Batal')
+                        ->hidden(fn (): bool => $this->record->mutations()->exists()),
+                ])->dropdown(false),
             ])
-                ->label('Aksi')
+                ->label('Lainnya')
                 ->icon('heroicon-m-chevron-down')
                 ->iconPosition(IconPosition::After)
                 ->button()
