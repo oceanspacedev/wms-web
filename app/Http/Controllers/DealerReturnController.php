@@ -30,7 +30,12 @@ class DealerReturnController extends Controller
 
     public function create(): View
     {
-        return view('dealer-returns.form', ['claim' => null, 'fields' => DealerReturnForm::fields()]);
+        $settings = DealerReturnForm::settings();
+
+        return view('dealer-returns.form', [
+            'claim' => null, 'fields' => DealerReturnForm::fields($settings),
+            'title' => $settings['title'], 'description' => $settings['description'],
+        ]);
     }
 
     public function store(StoreDealerReturnRequest $request): RedirectResponse

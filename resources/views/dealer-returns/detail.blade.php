@@ -110,10 +110,18 @@
             @foreach (DealerReturnForm::DEALER as $key => $label)
                 @isset($claim->additional_data[$key])
                     <div>
-                        <dt>{{ $label }}{{ $key === 'reported_dealer_code' ? ' (isian dealer)' : '' }}</dt>
+                        <dt>{{ $claim->form_fields[$key]['label'] ?? $label }}{{ $key === 'reported_dealer_code' ? ' (isian dealer)' : '' }}</dt>
                         <dd>{{ $claim->additional_data[$key] }}</dd>
                     </div>
                 @endisset
+            @endforeach
+            @foreach ($claim->additional_data ?? [] as $key => $value)
+                @if (str_starts_with($key, 'extra_') && ($claim->form_fields[$key]['group'] ?? null) === 'dealer')
+                    <div>
+                        <dt>{{ $claim->form_fields[$key]['label'] ?? $key }}</dt>
+                        <dd>{{ is_array($value) ? implode(', ', $value) : ($value ?? '—') }}</dd>
+                    </div>
+                @endif
             @endforeach
         </dl>
     </section>
@@ -150,9 +158,10 @@
                 </div>
             @endif
             @foreach (array_diff_key($claim->additional_data ?? [], DealerReturnForm::DEALER, DealerReturnForm::CONDITION) as $key => $value)
+                @continue(str_starts_with($key, 'extra_') && in_array($claim->form_fields[$key]['group'] ?? null, ['dealer', 'condition'], true))
                 <div>
-                    <dt>{{ DealerReturnForm::UNIT[$key] ?? $claim->form_fields[$key]['label'] }}</dt>
-                    <dd>{{ $value ?? '—' }}</dd>
+                    <dt>{{ $claim->form_fields[$key]['label'] ?? DealerReturnForm::UNIT[$key] ?? $key }}</dt>
+                    <dd>{{ is_array($value) ? implode(', ', $value) : ($value ?? '—') }}</dd>
                 </div>
             @endforeach
         </dl>
@@ -175,10 +184,18 @@
                 @foreach (DealerReturnForm::CONDITION as $key => $label)
                     @isset($claim->additional_data[$key])
                         <div>
-                            <dt>{{ $label }}</dt>
+                            <dt>{{ $claim->form_fields[$key]['label'] ?? $label }}</dt>
                             <dd>{{ implode(', ', (array) $claim->additional_data[$key]) }}</dd>
                         </div>
                     @endisset
+                @endforeach
+                @foreach ($claim->additional_data ?? [] as $key => $value)
+                    @if (str_starts_with($key, 'extra_') && ($claim->form_fields[$key]['group'] ?? null) === 'condition')
+                        <div>
+                            <dt>{{ $claim->form_fields[$key]['label'] ?? $key }}</dt>
+                            <dd>{{ is_array($value) ? implode(', ', $value) : ($value ?? '—') }}</dd>
+                        </div>
+                    @endif
                 @endforeach
             </dl>
         </section>
