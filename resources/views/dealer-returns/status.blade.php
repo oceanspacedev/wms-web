@@ -69,8 +69,17 @@
                 @if ($claim->resolution)
                     <p class="font-semibold">{{ DealerReturn::RESOLUTIONS[$claim->resolution] }}</p>
                 @endif
+                @if ($canSeeDetails && isset($claim->evidence['final_form']))
+                    @if ($inspection = $claim->inspectionDetails())
+                        <p>IMEI unit dan faktur {{ $inspection['imei_match'] === 'yes' ? 'sesuai' : 'tidak sesuai' }}.</p>
+                        <p class="whitespace-pre-line">{{ $inspection['findings'] }}</p>
+                    @endif
+                    <a href="{{ route('returns.final-form', $claim->token) }}" class="font-medium text-blue-700 hover:underline">Unduh formulir final</a>
+                @endif
                 @if ($claim->status === 'completed' && $claim->freshSettlementMessage())
                     <p>{{ $claim->freshSettlementMessage() }}</p>
+                @endif
+                @if ($claim->status === 'completed')
                     @if ($claim->resolution !== 'unchanged' && filled($claim->inspectionReason()))
                         <p class="font-medium">Keterangan admin</p>
                         <p class="whitespace-pre-line">{{ $claim->inspectionReason() }}</p>

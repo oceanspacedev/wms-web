@@ -299,6 +299,17 @@ class DealerReturnController extends Controller
         return to_route('returns.status', $claim->token)->with('submitted_return_id', $claim->id);
     }
 
+    public function finalForm(DealerReturn $claim): BinaryFileResponse
+    {
+        abort_unless(DealerReturnSession::owns($claim) || Gate::allows('view', $claim), 403);
+        $path = $claim->evidence['final_form'] ?? null;
+        abort_unless($claim->status === 'completed' && $path && Storage::disk('local')->exists($path), 404);
+
+        return response()->download(Storage::disk('local')->path($path), $claim->finalFormName(), [
+            'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
     public function inspectionPhoto(DealerReturn $claim): BinaryFileResponse
     {
         abort_unless($claim->resolution === 'unchanged' && in_array($claim->status, ['awaiting_handover', 'completed'], true), 404);

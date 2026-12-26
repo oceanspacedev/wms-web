@@ -18,7 +18,11 @@
         <div>
             <p class="font-semibold text-gray-950 dark:text-white">{{ $question }} {{ $claim->number() }}?</p>
             <p class="mt-1 text-gray-600 dark:text-gray-300">
-                Dealer {{ $claim->dealer }} {{ $message }} Keputusan ini tidak bisa diubah.
+                Dealer {{ $claim->dealer }} {{ $message }}
+                @if ($claim->status === 'awaiting_inspection')
+                    Sistem akan mengirim formulir final dan hasil pemeriksaan ke WhatsApp dealer.
+                @endif
+                Keputusan ini tidak bisa diubah.
             </p>
         </div>
     </div>

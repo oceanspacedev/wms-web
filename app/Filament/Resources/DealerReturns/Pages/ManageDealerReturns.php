@@ -13,7 +13,7 @@ class ManageDealerReturns extends ManageRecords
 {
     protected static string $resource = DealerReturnResource::class;
 
-    /** @var array{id: int, choice: string, note: ?string, center?: ?array, photo?: ?string}|null */
+    /** @var array{id: int, choice: string, note: ?string, center?: ?array, photo?: ?string, final_form?: string, imei_match?: string, findings?: string}|null */
     #[Locked]
     public ?array $pendingDecision = null;
 

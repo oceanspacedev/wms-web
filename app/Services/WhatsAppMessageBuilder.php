@@ -42,7 +42,7 @@ class WhatsAppMessageBuilder
         ]);
     }
 
-    public function dealerReturnReviewedMessage(DealerReturn $claim, string $status, ?string $note = null, bool $pdfSent = false): string
+    public function dealerReturnReviewedMessage(DealerReturn $claim, string $status, ?string $note = null, bool $formSent = false): string
     {
         $lines = [
             "Halo *{$claim->pic}* ({$claim->dealer}),",
@@ -56,7 +56,7 @@ class WhatsAppMessageBuilder
             $lines[] = '';
             $lines[] = '*Unit layak dikirim untuk pemeriksaan.* Lengkapi formulir sebelum mengirim unit.';
             $lines[] = '';
-            $lines[] = $pdfSent
+            $lines[] = $formSent
                 ? 'Cetak formulir PDF yang sudah kami kirim di chat ini.'
                 : 'Jika PDF belum diterima, buka *Cek Status Retur* untuk mengunduh dan mencetak formulir.';
             $lines[] = 'Minta dealer dan sales menandatangani formulir, lalu bubuhkan stempel dealer.';
@@ -122,6 +122,20 @@ class WhatsAppMessageBuilder
             } elseif ($status === 'returning') {
                 $lines[] = "Resi ke dealer: {$claim->outbound_carrier} · {$claim->outbound_tracking_number}";
             }
+        }
+
+        if ($status === 'completed' && isset($claim->evidence['final_form'])) {
+            if ($inspection = $claim->inspectionDetails()) {
+                $lines[] = '';
+                $lines[] = 'IMEI unit dan faktur '.($inspection['imei_match'] === 'yes' ? 'sesuai.' : 'tidak sesuai.');
+                $lines[] = 'Hasil pengecekan: '.$inspection['findings'];
+            }
+            if ($claim->resolution === 'replacement' && filled($note)) {
+                $lines[] = 'Catatan admin: '.$note;
+            }
+            $lines[] = $formSent
+                ? 'Formulir final yang sudah diisi dan diparaf pemeriksa kami kirim di chat ini.'
+                : 'Jika lampiran belum diterima, unduh formulir final melalui *Cek Status Retur*.';
         }
 
         if (filled($note) && $status !== 'completed') {

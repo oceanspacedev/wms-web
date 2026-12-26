@@ -32,35 +32,58 @@ class DealerReturnService
         });
     }
 
-    public function inspect(DealerReturn $record, User $admin, string $resolution, ?string $reason = null, ?UploadedFile $photo = null): void
+    /** @param array{final_form?: UploadedFile, final_confirmed?: bool, findings?: string, imei_match?: string} $inspection */
+    public function inspect(DealerReturn $record, User $admin, string $resolution, ?string $reason = null, ?UploadedFile $photo = null, array $inspection = []): void
     {
-        $path = null;
+        $stored = [];
         try {
-            $this->handle($record, $admin, 'inspect', function (DealerReturn $claim) use ($admin, $resolution, $reason, $photo, &$path): void {
+            $this->handle($record, $admin, 'inspect', function (DealerReturn $claim) use ($admin, $resolution, $reason, $photo, $inspection, &$stored): void {
                 $needsNote = $claim->requiresInspectionNote($resolution);
-                Validator::make(compact('resolution', 'reason', 'photo'), [
+                $data = Validator::make(compact('resolution', 'reason', 'photo') + $inspection, [
                     'resolution' => ['required', Rule::in(array_keys($claim->inspectionResults()))],
-                    'reason' => [Rule::excludeIf(! $needsNote), 'required', 'string', 'max:1000'],
+                    'imei_match' => ['required', Rule::in(['yes', 'no'])],
+                    'findings' => ['required', 'string', 'max:1000'],
+                    'final_form' => ['required', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:5120'],
+                    'final_confirmed' => ['accepted'],
+                    'reason' => [$needsNote ? 'required' : 'nullable', 'string', 'max:1000'],
                     'photo' => ['exclude_unless:resolution,unchanged', 'required', 'image', 'mimes:jpg,jpeg,png', 'max:5120'],
-                ], [], ['reason' => $resolution === 'unchanged' ? 'alasan pengembalian' : 'keterangan untuk dealer', 'photo' => 'foto pemeriksaan'])->validate();
+                ], [], [
+                    'reason' => $resolution === 'unchanged' ? 'alasan pengembalian' : 'keterangan untuk dealer',
+                    'photo' => 'foto pemeriksaan', 'final_form' => 'formulir final', 'findings' => 'hasil pengecekan',
+                    'imei_match' => 'kesesuaian IMEI', 'final_confirmed' => 'konfirmasi isi dan paraf',
+                ])->validate();
 
+                $stored['final_form'] = $this->storeInspectionFile($claim, $data['final_form'], 'final');
                 if ($resolution === 'unchanged') {
-                    $path = Storage::disk('local')->putFile('dealer-returns/'.$claim->id.'/inspection', $photo);
-                    if (! $path) {
-                        throw ValidationException::withMessages(['photo' => 'Foto pemeriksaan gagal disimpan. Silakan coba lagi.']);
-                    }
-                    $claim->evidence = [...($claim->evidence ?? []), 'inspection' => $path];
+                    $stored['inspection'] = $this->storeInspectionFile($claim, $data['photo'], 'inspection');
                 }
 
+                $claim->evidence = [...($claim->evidence ?? []), ...$stored];
                 $claim->resolution = $resolution;
-                $claim->transition('completed', $needsNote ? trim($reason) : null, $admin);
+                $claim->transition('completed', filled($reason) ? trim($reason) : null, $admin, inspection: [
+                    'imei_match' => $data['imei_match'], 'findings' => trim($data['findings']), 'final_confirmed' => true,
+                ]);
             });
         } catch (Throwable $exception) {
-            if ($path && (DealerReturn::find($record->id)?->evidence['inspection'] ?? null) !== $path) {
-                Storage::disk('local')->delete($path);
+            if ($stored) {
+                $unlinked = array_diff($stored, DealerReturn::find($record->id)?->evidence ?? []);
+                if ($unlinked) {
+                    Storage::disk('local')->delete(array_values($unlinked));
+                }
             }
             throw $exception;
         }
+    }
+
+    private function storeInspectionFile(DealerReturn $claim, UploadedFile $file, string $folder): string
+    {
+        $path = Storage::disk('local')->putFile('dealer-returns/'.$claim->id.'/'.$folder, $file);
+        if (! $path) {
+            $field = $folder === 'final' ? 'final_form' : 'photo';
+            throw ValidationException::withMessages([$field => 'Lampiran pemeriksaan gagal disimpan. Silakan coba lagi.']);
+        }
+
+        return $path;
     }
 
     /** @param Closure(DealerReturn): void $change */
