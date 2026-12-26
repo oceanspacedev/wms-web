@@ -1,4 +1,5 @@
 @use('App\Models\DealerReturn')
+@use('App\Support\DealerReturnForm')
 @php($decision = $claim->reviewStatus())
 
 <div class="return-overview divide-y divide-gray-200 text-sm wrap-anywhere text-gray-950 dark:divide-white/10 dark:text-white">
@@ -13,8 +14,12 @@
             <span aria-hidden="true" class="size-2 rounded-full bg-current"></span>
             {{ $claim->adminStatusLabel() }}
         </p>
-        <a href="{{ route('returns.status', $claim->token) }}" target="_blank" rel="noopener"
-           class="font-medium text-blue-700 hover:underline dark:text-blue-400">Lihat status dealer</a>
+        <div class="flex flex-wrap gap-4 font-medium text-blue-700 dark:text-blue-400">
+            <a href="{{ route('returns.pdf', $claim->token) }}" class="hover:underline">Unduh PDF</a>
+            <a href="{{ route('returns.print', $claim->token) }}" target="_blank" rel="noopener" class="hover:underline">Cetak formulir</a>
+            <a href="{{ route('returns.word', $claim->token) }}" class="hover:underline">Unduh Word</a>
+            <a href="{{ route('returns.status', $claim->token) }}" target="_blank" rel="noopener" class="hover:underline">Lihat status dealer</a>
+        </div>
     </div>
 
     @if ($claim->service_center)
@@ -73,6 +78,14 @@
                 <dt>No. telepon</dt>
                 <dd>{{ $claim->phone }}</dd>
             </div>
+            @foreach (DealerReturnForm::DEALER as $key => $label)
+                @isset($claim->additional_data[$key])
+                    <div>
+                        <dt>{{ $label }}{{ $key === 'reported_dealer_code' ? ' (isian dealer)' : '' }}</dt>
+                        <dd>{{ $claim->additional_data[$key] }}</dd>
+                    </div>
+                @endisset
+            @endforeach
         </dl>
     </section>
 
@@ -107,9 +120,9 @@
                     <dd>{{ $claim->sold_at->format('d/m/Y') }}</dd>
                 </div>
             @endif
-            @foreach ($claim->additional_data ?? [] as $key => $value)
+            @foreach (array_diff_key($claim->additional_data ?? [], DealerReturnForm::DEALER, DealerReturnForm::CONDITION) as $key => $value)
                 <div>
-                    <dt>{{ $claim->form_fields[$key]['label'] }}</dt>
+                    <dt>{{ DealerReturnForm::UNIT[$key] ?? $claim->form_fields[$key]['label'] }}</dt>
                     <dd>{{ $value ?? '—' }}</dd>
                 </div>
             @endforeach
@@ -119,11 +132,34 @@
     <section>
         <h3>{{ $claim->complaint ? 'Keluhan' : 'Kategori' }}</h3>
         <div>
-            <p class="font-medium">{{ $claim->categoryLabel() }}</p>
+            @if ($claim->category)
+                <p class="font-medium">{{ $claim->categoryLabel() }}</p>
+            @endif
             <p class="mt-1 leading-relaxed whitespace-pre-line text-gray-700 dark:text-gray-300">{{ $claim->complaint }}</p>
         </div>
     </section>
 
+    @if (isset($claim->additional_data['declaration']))
+        <section>
+            <h3>Kondisi dan permintaan dealer</h3>
+            <dl>
+                @foreach (DealerReturnForm::CONDITION as $key => $label)
+                    @isset($claim->additional_data[$key])
+                        <div>
+                            <dt>{{ $label }}</dt>
+                            <dd>{{ implode(', ', (array) $claim->additional_data[$key]) }}</dd>
+                        </div>
+                    @endisset
+                @endforeach
+            </dl>
+        </section>
+    @endif
+
+    @if ($decision === DealerReturn::AWAITING_SIGNATURES)
+        <p class="py-3 font-medium">Menunggu dealer mengunggah foto formulir bertanda tangan dan stempel. Penerimaan unit tersedia setelah foto diunggah.</p>
+    @elseif (isset($claim->evidence['signed_form']) && $decision === 'approved')
+        <p class="py-3 font-medium">Saat unit tiba, cocokkan nomor retur, tanda tangan dealer dan sales, serta stempel pada formulir asli dengan foto.</p>
+    @endif
     @include('dealer-returns.evidence-gallery')
 
     <section>

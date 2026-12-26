@@ -31,13 +31,16 @@ class DealerReturn extends Model
         'FRESH' => 'Stok belum terjual, masih baru, belum digunakan, dan segel pabrik utuh. Foto dus tanpa membuka segel.',
     ];
 
+    public const AWAITING_SIGNATURES = 'awaiting_signatures';
+
     public const STATUSES = [
+        self::AWAITING_SIGNATURES => 'Menunggu tanda tangan dan stempel',
         'pending' => 'Menunggu verifikasi',
         'revision' => 'Perlu revisi',
         'rejected' => 'Ditolak',
-        'approved' => 'Disetujui untuk dikirim',
+        'approved' => 'Siap dikirim',
         'service' => 'Diarahkan ke Service Center',
-        'awaiting_inspection' => 'Menunggu pemeriksaan',
+        'awaiting_inspection' => 'Barang diterima · Dalam pemeriksaan',
         'awaiting_handover' => 'Menunggu serah terima',
         'shipped' => 'Dalam pengiriman ke depo',
         'received' => 'Unit diterima depo',
@@ -72,7 +75,7 @@ class DealerReturn extends Model
     ];
 
     public const PROGRESS = [
-        'awaiting_inspection' => 'Unit sudah diterima di depo. Kami akan memberi tahu Anda setelah pemeriksaan fisik selesai.',
+        'awaiting_inspection' => 'Barang retur Anda sudah diterima di gudang dan sedang diperiksa. Kami akan mengabari Anda melalui WhatsApp setelah pemeriksaan selesai.',
         'shipped' => 'Resi pengiriman ke depo sudah tercatat. Simpan bukti pengiriman Anda.',
         'received' => 'Unit sudah diterima oleh depo.',
         'processing' => 'Unit sudah masuk tahap pemeriksaan. Hubungi admin untuk informasi lebih lanjut.',
@@ -82,12 +85,15 @@ class DealerReturn extends Model
     ];
 
     public const DECISIONS = [
-        'approved' => self::STATUSES['approved'],
+        'approved' => 'Layak dikirim untuk pemeriksaan',
         'service' => 'Diarahkan ke Service Center',
         'rejected' => 'Tidak layak retur',
     ];
 
-    public const REVIEW_LABELS = ['pending' => 'Menunggu keputusan'] + self::STATUSES;
+    public const REVIEW_LABELS = [
+        'pending' => 'Menunggu keputusan',
+        'awaiting_inspection' => 'Menunggu pemeriksaan',
+    ] + self::STATUSES;
 
     public const ELIGIBILITY_LABELS = [
         'eligible' => 'Layak diretur',
@@ -163,6 +169,16 @@ class DealerReturn extends Model
         return trim($this->brand.' '.$this->product) ?: '—';
     }
 
+    public function damageSummary(): string
+    {
+        $answers = $this->additional_data ?? [];
+
+        return implode(', ', array_map(
+            static fn (string $type): string => $type === 'Lainnya' ? ($answers['other_damage'] ?? $type) : $type,
+            $answers['damage_types'] ?? [],
+        ));
+    }
+
     public function number(): string
     {
         return 'RT-'.$this->created_at->format('Ym').'-'.str_pad((string) $this->id, 4, '0', STR_PAD_LEFT);
@@ -206,6 +222,17 @@ class DealerReturn extends Model
         return $this->isFreshReturn()
             ? 'Persetujuan ini hanya untuk pengiriman unit. Kami akan menginformasikan hasil Retur Fresh setelah memeriksa kondisi unit, dus, dan segel di depo.'
             : self::APPROVAL_NOTICE;
+    }
+
+    public function canDealerPrint(): bool
+    {
+        return ! in_array($this->status, ['pending', 'revision', 'rejected', 'service'], true);
+    }
+
+    public function shippingNote(): ?string
+    {
+        return collect($this->history)->last(fn (array $event): bool => in_array($event['status'], [self::AWAITING_SIGNATURES, 'approved'], true)
+            && filled($event['note'] ?? null))['note'] ?? null;
     }
 
     /** @return array<string, string> */
@@ -257,7 +284,11 @@ class DealerReturn extends Model
                     && ($this->resolution !== 'unchanged' || filled($this->evidence['inspection'] ?? null)),
                 default => false,
             }
-        : $status === 'pending' && (! $this->exists || $this->status === 'revision');
+        : match ($status) {
+            'pending' => ! $this->exists || $this->status === 'revision',
+            'approved' => $this->exists && $this->status === self::AWAITING_SIGNATURES && filled($this->evidence['signed_form'] ?? null),
+            default => false,
+        };
 
         if (! $allowed) {
             throw ValidationException::withMessages(['status' => 'Keputusan tidak tersedia untuk pengajuan ini.']);
@@ -280,6 +311,10 @@ class DealerReturn extends Model
             }
 
             $this->service_center = $contact;
+        }
+
+        if ($reviewer && $status === 'approved' && empty($this->evidence['signed_form'])) {
+            $status = self::AWAITING_SIGNATURES;
         }
 
         $this->status = $status;

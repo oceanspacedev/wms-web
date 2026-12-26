@@ -1,5 +1,12 @@
 @php
     $items = [];
+    if (isset($claim->evidence['signed_form'])) {
+        $items[] = [
+            'label' => 'Formulir bertanda tangan dan stempel',
+            'url' => route('returns.evidence', [$claim, 'signed_form']),
+            'video' => false,
+        ];
+    }
     if (isset($claim->evidence['inspection'])) {
         $items[] = [
             'label' => 'Foto hasil pemeriksaan',

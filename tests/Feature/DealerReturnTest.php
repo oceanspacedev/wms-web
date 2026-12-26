@@ -20,11 +20,14 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use OpenSpout\Reader\XLSX\Reader;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
+
+use function Illuminate\Support\defer;
 
 class DealerReturnTest extends TestCase
 {
@@ -40,7 +43,7 @@ class DealerReturnTest extends TestCase
 
     private function payload(): array
     {
-        $data = ['dealer' => 'Jaya', 'pic' => 'Ayu', 'phone' => '081234567890', 'invoice' => 'INV-1', 'purchased_at' => today()->subDays(45)->toDateString(),
+        $data = ['dealer' => 'Jaya', 'pic' => 'Ayu', 'phone' => '081234567890', 'declaration' => '1', 'invoice' => 'INV-1', 'purchased_at' => today()->subDays(45)->toDateString(),
             'brand' => 'Xiaomi', 'product' => 'Redmi Note 14', 'imei' => '012345678901234', 'category' => 'DOA', 'complaint' => 'Tidak menyala'];
         foreach (['receipt', 'label', 'front', 'back', 'accessories'] as $key) {
             $data[$key] = UploadedFile::fake()->create($key.'.jpg', 10, 'image/jpeg');
@@ -50,6 +53,14 @@ class DealerReturnTest extends TestCase
         }
 
         return $data;
+    }
+
+    private function uploadSignedForm(DealerReturn $claim): void
+    {
+        $this->post(route('returns.signed-form', $claim->token), [
+            'signed_form' => UploadedFile::fake()->image('formulir.jpg'), 'confirmed' => '1',
+        ])->assertSessionHasNoErrors()->assertRedirectToRoute('returns.status', $claim->token);
+        $this->assertSame('approved', $claim->refresh()->status);
     }
 
     private function admin(?int $depo = null): User
@@ -68,7 +79,7 @@ class DealerReturnTest extends TestCase
         $this->seed(DealerReturnSeeder::class);
         $claims = DealerReturn::all();
 
-        $expectedStatuses = array_values(array_diff(array_keys(DealerReturn::STATUSES), ['awaiting_handover']));
+        $expectedStatuses = array_values(array_diff(array_keys(DealerReturn::STATUSES), ['awaiting_handover', DealerReturn::AWAITING_SIGNATURES]));
         $this->assertEqualsCanonicalizing($expectedStatuses, $claims->pluck('status')->all());
         $this->assertSame($depo->id, $claims->firstWhere('status', 'approved')->depo_id);
         foreach ($claims as $claim) {
@@ -94,7 +105,7 @@ class DealerReturnTest extends TestCase
             Storage::disk('local')->assertExists(array_values($claim->evidence));
             $paths = [...$paths, ...array_values($claim->evidence)];
         }
-        $expectedCount = count(array_diff(array_keys(DealerReturn::STATUSES), ['awaiting_handover']));
+        $expectedCount = count(array_diff(array_keys(DealerReturn::STATUSES), ['awaiting_handover', DealerReturn::AWAITING_SIGNATURES]));
         $this->assertCount(7 * $expectedCount, array_unique($paths));
 
         $claim = $claims->firstWhere('category', 'DOA');
@@ -117,9 +128,9 @@ class DealerReturnTest extends TestCase
     public function test_dealer_can_submit_on_day_45_and_only_authorized_staff_can_open_evidence(): void
     {
         $url = route('returns.store');
-        $this->get('/retur')->assertOk()->assertSee('Nama toko atau dealer')
-            ->assertSee(['Detail kerusakan', 'Nota konsumen', 'Video unboxing', 'Video kendala'])
-            ->assertSee(['Dead on Arrival — unit mati total', 'Dead at Purchase — unit mengalami kendala fungsi'])
+        $this->get('/retur')->assertOk()->assertSee('Nama Dealer')
+            ->assertSee(['Detail Kerusakan', 'Salinan invoice', 'Foto kerusakan', 'Video kerusakan', 'Foto label IMEI'])
+            ->assertDontSee(['Kategori retur', 'Dead on Arrival', 'Dead at Purchase', 'Video unboxing', 'Nota konsumen'])
             ->assertDontSee('Tambah bukti lainnya')
             ->assertDontSee('name="depo_id"', false)->assertDontSee('name="dealer_code"', false);
         $depo = Depo::factory()->create();
@@ -152,10 +163,192 @@ class DealerReturnTest extends TestCase
             ->callMountedAction(['confirmed' => true])
             ->assertHasNoActionErrors();
         auth()->logout();
+        $this->get(route('returns.status', $claim->token))->assertSee(['Unduh PDF', 'Unggah foto formulir']);
+        $this->uploadSignedForm($claim);
         $this->get(route('returns.status', $claim->token))->assertOk()
             ->assertSee('Silakan kirim unit ke alamat retur yang diberikan admin.')->assertSee('Ajukan retur baru');
         $this->post($url, $this->payload())->assertSessionHasErrors('imei');
         $this->assertDatabaseCount('dealer_returns', 1);
+    }
+
+    public function test_staff_can_review_the_dealer_answers_without_exposing_them_on_the_status_page(): void
+    {
+        Queue::fake([SendDealerReturnWhatsAppJob::class]);
+        $this->get(route('returns.create'))->assertSeeInOrder([
+            'Formulir Retur Handphone Dealer', 'Data Dealer', 'Data Barang', 'Jenis Kerusakan',
+            'Detail Kerusakan', 'Kondisi dan Kelengkapan Unit', 'Penyelesaian yang Diajukan', 'Pernyataan Dealer',
+        ]);
+        $answers = [
+            'reported_dealer_code' => 'DLR-123', 'address' => 'Jl. Melati <Barat>', 'city' => 'Cirebon', 'sales_name' => 'Adit',
+            'color' => 'Biru', 'memory' => '8/256 GB', 'serial_number' => 'SN-7788', 'imei_2' => '012345678901235',
+            'activated_at' => today()->subDay()->toDateString(), 'damage_discovered_at' => today()->toDateString(),
+            'damage_types' => ['Software (hang, restart, bootloop)', 'Lainnya'], 'other_damage' => 'Cepat panas',
+            'unit_status' => 'Sudah dibuka, belum terjual', 'physical_condition' => ['Lecet', 'Penyok'],
+            'included_items' => ['Unit', 'Dus'], 'serviced' => 'Pernah', 'service_location' => 'Servis Jaya',
+            'account_checks' => ['Kunci layar sudah dihapus'], 'requested_resolution' => 'Pengembalian dana',
+        ];
+
+        $payload = $this->payload();
+        unset($payload['category']);
+        $response = $this->post(route('returns.store'), $payload + $answers + ['resolution' => 'refund', 'extra_unknown' => 'ignored']);
+
+        $response->assertSessionHasNoErrors();
+        $claim = DealerReturn::sole();
+        $response->assertRedirectToRoute('returns.status', $claim->token);
+        $this->assertNull($claim->dealer_code);
+        $this->assertNull($claim->resolution);
+        $this->assertArrayNotHasKey('extra_unknown', $claim->additional_data);
+        foreach ($answers as $key => $value) {
+            $this->assertSame($value, $claim->additional_data[$key]);
+        }
+        Queue::assertPushed(SendDealerReturnWhatsAppJob::class);
+        $this->get(route('returns.status', $claim->token))
+            ->assertSee(['Biru · 8/256 GB', '•••• 1235', 'Cepat panas', 'Penyelesaian yang diajukan', 'Pengembalian dana'])
+            ->assertDontSee(['SN-7788', '012345678901235', 'Jl. Melati', 'Kategori retur', 'Hasil retur']);
+        $this->withSession(['dealer_return_phone' => $claim->phone])->get(route('returns.track'))
+            ->assertOk()->assertSee([$claim->number(), 'Menunggu verifikasi', 'Cepat panas', 'Pengembalian dana'])
+            ->assertDontSee(['Kategori retur', 'Hasil retur', '012345678901235']);
+        $this->post(route('returns.track.logout'));
+        $this->get(route('returns.status', $claim->token))->assertOk()
+            ->assertSee(['Menunggu verifikasi', 'Verifikasi WhatsApp'])
+            ->assertDontSee(['Cepat panas', 'Pengembalian dana', 'Biru', '•••• 1235', 'Cetak formulir']);
+        $this->actingAs($this->admin());
+        Livewire::test(ManageDealerReturns::class)
+            ->assertSee(['DLR-123 · Cirebon', 'Usulan · Pengembalian dana', 'Belum dinilai'])
+            ->assertDontSee('Kategori lama')
+            ->assertTableColumnStateSet('complaint', 'Software (hang, restart, bootloop), Cepat panas', $claim)
+            ->searchTable('SN-7788')->assertCanSeeTableRecords([$claim])
+            ->searchTable('012345678901235')->assertCanSeeTableRecords([$claim])
+            ->searchTable('DLR-123')->assertCanSeeTableRecords([$claim])
+            ->searchTable('Cepat panas')->assertCanSeeTableRecords([$claim])
+            ->mountAction(TestAction::make('review')->table($claim))
+            ->assertMountedActionModalSee(['Cetak formulir', 'Unduh Word', 'SN-7788', '012345678901235'])
+            ->assertMountedActionModalSee(['DLR-123', 'Jl. Melati <Barat>', 'Lecet, Penyok', 'Servis Jaya', 'Pengembalian dana', 'Kami menyatakan data di atas benar.']);
+    }
+
+    public function test_only_the_dealer_can_upload_a_confirmed_photo_once_after_warehouse_approval(): void
+    {
+        Queue::fake();
+        $payload = $this->payload();
+        unset($payload['category']);
+        $this->post(route('returns.store'), $payload + ['signed_form' => UploadedFile::fake()->image('skip.jpg')])
+            ->assertSessionHasNoErrors();
+        $claim = DealerReturn::sole();
+        $this->assertArrayNotHasKey('signed_form', $claim->evidence);
+        $this->assertSame('pending', $claim->status);
+        $this->get(route('returns.track'))->assertSee('Menunggu verifikasi')->assertDontSee(['Unggah foto formulir', 'Unduh PDF']);
+        foreach (['returns.pdf', 'returns.word', 'returns.print'] as $route) {
+            $this->get(route($route, $claim->token))->assertForbidden();
+        }
+        $this->post(route('returns.signed-form', $claim->token))->assertForbidden();
+        $admin = $this->admin();
+        $this->actingAs($admin);
+        Livewire::test(ManageDealerReturns::class)->assertCanSeeTableRecords([$claim]);
+        app(DealerReturnService::class)->review($claim, 'approved', 'Bawa formulir asli.', $admin);
+        $claim->refresh();
+        auth()->logout();
+        $this->get(route('returns.track'))->assertOk()
+            ->assertSee([$claim->number(), 'Unggah foto formulir', route('returns.pdf', $claim->token)]);
+        $files = Storage::disk('local')->allFiles();
+        $upload = route('returns.signed-form', $claim->token);
+        $photo = ['signed_form' => UploadedFile::fake()->image('formulir.jpg'), 'confirmed' => '1'];
+        $this->post($upload)->assertSessionHasErrors(['confirmed', 'signed_form']);
+        $this->post($upload, ['signed_form' => $photo['signed_form']])->assertSessionHasErrors('confirmed');
+        $this->post($upload, ['signed_form' => UploadedFile::fake()->createWithContent('dokumen.jpg', '%PDF-1.4')] + $photo)
+            ->assertSessionHasErrors('signed_form');
+        $this->post($upload, ['signed_form' => UploadedFile::fake()->image('besar.jpg')->size(5121)] + $photo)
+            ->assertSessionHasErrors('signed_form');
+        $this->post(route('returns.track.logout'));
+        $this->get(route('returns.track'))->assertDontSee($claim->number());
+        $this->post($upload, $photo)->assertForbidden();
+        $this->withSession(['dealer_return_phone' => '628111111111'])->post($upload, $photo)->assertForbidden();
+        $this->get(route('returns.status', $claim->token))->assertDontSee([$upload, route('returns.pdf', $claim->token)]);
+        $this->actingAs($admin);
+        $this->get(route('returns.pdf', $claim->token))->assertOk();
+        $this->get(route('returns.evidence', [$claim, 'receipt']))->assertOk();
+        $this->post($upload, $photo)->assertForbidden();
+        $this->assertFalse($admin->can('update', $claim));
+        Livewire::test(ManageDealerReturns::class)->assertCanSeeTableRecords([$claim])
+            ->assertActionHidden(TestAction::make('receive')->table($claim));
+        $this->assertSame(DealerReturn::AWAITING_SIGNATURES, $claim->refresh()->status);
+        $this->assertSame($files, Storage::disk('local')->allFiles());
+        Queue::assertPushed(SendDealerReturnWhatsAppJob::class, 2);
+
+        auth()->logout();
+        $this->withSession(['dealer_return_phone' => $claim->phone])->post($upload, $photo)
+            ->assertSessionHasNoErrors()->assertRedirectToRoute('returns.status', $claim->token);
+        $this->get(route('returns.status', $claim->token))->assertSee('Siap dikirim')->assertDontSee('Unggah foto formulir');
+        $path = $claim->refresh()->evidence['signed_form'];
+        Storage::disk('local')->assertExists($path);
+        $this->post($upload, $photo)->assertForbidden();
+        $this->assertSame($path, $claim->refresh()->evidence['signed_form']);
+        $this->assertSame(['pending', DealerReturn::AWAITING_SIGNATURES, 'approved'], array_column($claim->history, 'status'));
+        Queue::assertPushed(SendDealerReturnWhatsAppJob::class, 3);
+        $evidence = route('returns.evidence', [$claim, 'signed_form']);
+        $this->get($evidence)->assertForbidden();
+        $this->actingAs($admin)->get($evidence)->assertOk()->assertHeader('Content-Type', 'image/jpeg');
+        Livewire::test(ManageDealerReturns::class)->assertCanSeeTableRecords([$claim])
+            ->mountAction(TestAction::make('receive')->table($claim))
+            ->assertMountedActionModalSee(['Formulir bertanda tangan dan stempel', $evidence]);
+    }
+
+    public function test_dealer_and_warehouse_complete_the_same_return_from_pdf_to_physical_inspection(): void
+    {
+        Queue::fake();
+        $payload = $this->payload();
+        unset($payload['category']);
+        $this->post(route('returns.store'), $payload + ['sales_name' => 'Bayu Demo'])->assertSessionHasNoErrors();
+        $claim = DealerReturn::sole();
+        $status = route('returns.status', $claim->token);
+        $this->get($status)->assertSee(['Menunggu verifikasi', 'Pengajuan retur Anda berhasil dikirim.']);
+        $this->get(route('returns.track'))->assertSee('Menunggu verifikasi')->assertDontSee(['Unduh PDF', 'Unggah foto formulir']);
+        $this->actingAs($admin = $this->admin());
+        Livewire::test(ManageDealerReturns::class)
+            ->callAction(TestAction::make('review')->table($claim), data: ['status' => 'approved', 'note' => 'Sertakan formulir asli.'])
+            ->callMountedAction(['confirmed' => true])->assertHasNoActionErrors();
+        auth()->logout();
+        $this->get($status)->assertSee(['Menunggu tanda tangan dan stempel', 'Unduh PDF', 'Unggah foto formulir']);
+        $this->get(route('returns.pdf', $claim->token))->assertOk()->assertDownload($claim->number().'.pdf');
+        $this->uploadSignedForm($claim);
+        $this->get($status)->assertSee(['Siap dikirim', 'Sertakan formulir asli.']);
+        $this->actingAs($admin);
+        Livewire::test(ManageDealerReturns::class)
+            ->callAction(TestAction::make('receive')->table($claim))->assertHasNoActionErrors();
+        $this->get($status)->assertSee(['Barang diterima · Dalam pemeriksaan', 'sudah diterima di gudang dan sedang diperiksa']);
+        Livewire::test(ManageDealerReturns::class)
+            ->callAction(TestAction::make('inspect')->table($claim), data: ['resolution' => 'replacement'])
+            ->callMountedAction(['confirmed' => true])->assertHasNoActionErrors();
+        auth()->logout();
+        $this->get($status)->assertSee(['Selesai', 'Diganti dengan unit baru']);
+        $this->assertSame(['pending', DealerReturn::AWAITING_SIGNATURES, 'approved', 'awaiting_inspection', 'completed'],
+            array_column($claim->refresh()->history, 'status'));
+        Storage::disk('local')->assertExists($claim->evidence['signed_form']);
+        Queue::assertPushed(SendDealerReturnWhatsAppJob::class, 5);
+    }
+
+    public function test_dealer_must_confirm_the_declaration_and_complete_conditional_answers(): void
+    {
+        Queue::fake([SendDealerReturnWhatsAppJob::class]);
+        $payload = $this->payload();
+        unset($payload['declaration']);
+
+        $response = $this->post(route('returns.store'), $payload + [
+            'damage_types' => ['Lainnya'], 'serviced' => 'Pernah', 'imei_2' => $payload['imei'],
+            'requested_resolution' => 'approved', 'included_items' => ['Palsu'],
+            'damage_discovered_at' => today()->addDay()->toDateString(),
+        ]);
+
+        $response->assertSessionHasErrors([
+            'declaration' => 'Setujui pernyataan dealer sebelum mengirim pengajuan.',
+            'other_damage' => 'Kerusakan lainnya wajib diisi.',
+            'service_location' => 'Tempat servis wajib diisi.',
+            'imei_2' => 'IMEI 2 harus berbeda dari IMEI 1.',
+            'requested_resolution' => 'Pilihan Penyelesaian yang diajukan tidak sesuai.',
+            'included_items.0' => 'Pilihan Kelengkapan tidak sesuai.',
+            'damage_discovered_at' => 'Tanggal Kerusakan Diketahui tidak boleh melebihi hari ini.',
+        ]);
+        $this->assertDatabaseEmpty('dealer_returns');
+        Queue::assertNothingPushed();
     }
 
     public function test_return_table_shows_and_finds_the_contact_submitted_by_the_dealer(): void
@@ -355,10 +548,12 @@ class DealerReturnTest extends TestCase
             ->assertActionMounted(TestAction::make('review')->table($claim))
             ->callMountedAction(['confirmed' => true])
             ->assertHasNoActionErrors();
-        $this->assertSame('approved', $claim->refresh()->status);
+        $this->assertSame(DealerReturn::AWAITING_SIGNATURES, $claim->refresh()->status);
         auth()->logout();
+        $this->withSession(['dealer_return_phone' => $claim->phone]);
+        $this->uploadSignedForm($claim);
         $this->get(route('returns.status', $claim->token))->assertOk()
-            ->assertSee('Disetujui untuk dikirim')
+            ->assertSee('Siap dikirim')
             ->assertSee('Kirim unit ke depo '.$claim->depo_name)
             ->assertDontSee('Jangan kirim unit');
     }
@@ -423,8 +618,8 @@ class DealerReturnTest extends TestCase
 
         $claim = DealerReturn::sole();
         $this->assertSame('6281234567890', $claim->phone);
-        Queue::assertPushed(SendDealerReturnWhatsAppJob::class, fn (SendDealerReturnWhatsAppJob $job): bool => $job->dealerReturnId === $claim->id
-            && $job->event === SendDealerReturnWhatsAppJob::EVENT_SUBMITTED);
+        Queue::assertPushed(SendDealerReturnWhatsAppJob::class, 1);
+        $this->post(route('returns.track.logout'));
 
         // Pengajuan milik dealer lain dengan nomor berbeda tidak boleh muncul
         $otherClaim = DealerReturn::factory()->create([
@@ -462,8 +657,14 @@ class DealerReturnTest extends TestCase
         $this->get('/retur/cek')->assertOk()
             ->assertSee($claim->number())
             ->assertSee('Redmi Note 14')
+            ->assertSee('Menunggu verifikasi')->assertDontSee(['Unggah foto formulir', route('returns.pdf', $claim->token)])
             ->assertDontSee($otherClaim->number())
             ->assertDontSee('POCO X7');
+        app(DealerReturnService::class)->review($claim, 'approved', 'Kirim ke gudang.', $this->admin());
+        $this->get('/retur/cek')->assertSee(['Unggah foto formulir', route('returns.pdf', $claim->token)]);
+        $this->uploadSignedForm($claim);
+        Queue::assertPushed(SendDealerReturnWhatsAppJob::class, fn (SendDealerReturnWhatsAppJob $job): bool => $job->dealerReturnId === $claim->id
+            && $job->event === SendDealerReturnWhatsAppJob::EVENT_SUBMITTED);
 
         // Ganti nomor keluar dari sesi tracking
         $this->post(route('returns.track.logout'))->assertRedirectToRoute('returns.track');
@@ -474,7 +675,10 @@ class DealerReturnTest extends TestCase
     {
         config(['services.whatsapp_gateway.url' => 'https://wag.test', 'services.whatsapp_gateway.token' => 'testing']);
         Http::preventStrayRequests();
-        Http::fake(['https://wag.test/api/v1/messages' => Http::response(['ok' => true], 202)]);
+        Http::fake([
+            'https://wag.test/api/v1/attachments' => Http::response(['data' => ['id' => 'form-id']], 201),
+            'https://wag.test/api/v1/messages' => Http::response(['ok' => true], 202),
+        ]);
         $this->post(route('returns.store'), $this->payload())->assertSessionHasNoErrors();
         $claim = DealerReturn::sole();
         $this->actingAs($this->admin());
@@ -485,26 +689,64 @@ class DealerReturnTest extends TestCase
             ->callMountedAction(['confirmed' => true])
             ->assertHasNoActionErrors();
 
-        $this->assertSame(['pending', 'approved'], array_column($claim->refresh()->history, 'status'));
+        $this->assertSame(['pending', DealerReturn::AWAITING_SIGNATURES], array_column($claim->refresh()->history, 'status'));
         $this->assertSame(auth()->id(), last($claim->history)['user_id']);
         $this->assertFalse(auth()->user()->can('update', $claim));
         Livewire::test(ManageDealerReturns::class)
-            ->assertActionVisible(TestAction::make('receive')->table($claim))
-            ->assertActionHidden(TestAction::make('detail')->table($claim))
+            ->assertActionHidden(TestAction::make('receive')->table($claim))
+            ->assertActionVisible(TestAction::make('detail')->table($claim))
             ->assertActionHidden(TestAction::make('review')->table($claim))
             ->assertActionHidden(TestAction::make('inspect')->table($claim))
-            ->assertSee('Disetujui untuk dikirim');
+            ->assertSee('Menunggu tanda tangan dan stempel');
         auth()->logout();
         $this->get(route('returns.status', $claim->token))->assertOk()
-            ->assertSee(['Disetujui untuk dikirim', 'Kirim ke gudang Cirebon.'])
+            ->assertSee(['Menunggu tanda tangan dan stempel', 'Kirim ke gudang Cirebon.'])
+            ->assertSeeInOrder(['Riwayat pengajuan', 'Menunggu tanda tangan dan stempel', 'Menunggu verifikasi'])
             ->assertSee(DealerReturn::APPROVAL_NOTICE)->assertDontSee('Simpan resi');
-        Http::assertSentCount(2);
-        Http::assertSent(fn ($request): bool => str_contains($request['message']['text'], 'Disetujui untuk dikirim')
-            && str_contains($request['message']['text'], 'Silakan kirim unit')
-            && str_contains($request['message']['text'], DealerReturn::APPROVAL_NOTICE)
-            && str_contains($request['message']['text'], 'Kirim ke gudang Cirebon.')
-            && str_contains($request['message']['text'], $claim->number())
-            && ! str_contains(strtolower($request['message']['text']), 'resi'));
+        Http::assertSentCount(4);
+        [, [$attachment], [$document], [$notification]] = Http::recorded()->all();
+        $this->assertSame('https://wag.test/api/v1/attachments', $attachment->url());
+        $this->assertTrue($attachment->hasHeader('Authorization', 'Bearer testing'));
+        $this->assertTrue($attachment->hasFile('file', null, 'Formulir Retur '.$claim->number().'.pdf'));
+        $this->assertStringContainsString('Content-Type: application/pdf', $attachment->body());
+        $this->assertStringContainsString('%PDF-', $attachment->body());
+        $this->assertSame('https://wag.test/api/v1/messages', $document->url());
+        $this->assertSame($claim->phone, $document['recipient']['value']);
+        $this->assertSame(['type' => 'document', 'attachment' => ['id' => 'form-id']], $document['message']);
+        $this->assertSame($claim->phone, $notification['recipient']['value']);
+        $message = $notification['message']['text'];
+        $this->assertStringContainsString('Unit layak dikirim untuk pemeriksaan', $message);
+        $this->assertStringNotContainsString('Silakan kirim unit', $message);
+        $this->assertStringContainsString(DealerReturn::APPROVAL_NOTICE, $message);
+        $this->assertStringContainsString('Kirim ke gudang Cirebon.', $message);
+        $this->assertStringContainsString($claim->number(), $message);
+        $this->assertStringContainsString('Cetak formulir PDF', $message);
+        $this->assertStringContainsString('Unggah foto formulir bertanda tangan', $message);
+        $this->assertStringNotContainsString(route('returns.pdf', $claim->token), $message);
+        $upload = URL::temporarySignedRoute('returns.upload', now()->addDays(7), ['claim' => $claim->token]);
+        $this->assertStringContainsString($upload, $message);
+        $pdf = URL::temporarySignedRoute('returns.pdf', now()->addDays(7), ['claim' => $claim->token]);
+        $this->post(route('returns.track.logout'));
+        $this->get($pdf)->assertDownload($claim->number().'.pdf');
+        $this->get($upload)->assertOk()->assertSee(['Unggah foto formulir', $upload])->assertDontSee($claim->imei);
+        $this->get($upload.'x')->assertRedirectToRoute('returns.track');
+        $this->get($pdf.'x')->assertRedirectToRoute('returns.track');
+        $this->post($upload.'x')->assertForbidden();
+        $this->post($upload)->assertSessionHasErrors('signed_form')->assertRedirect($upload);
+        $this->travel(8)->days();
+        $this->get($pdf)->assertRedirectToRoute('returns.track');
+        $this->get($upload)->assertRedirectToRoute('returns.track');
+        $this->post($upload)->assertForbidden();
+        $this->travelBack();
+        $this->post($upload, ['signed_form' => UploadedFile::fake()->image('form.jpg'), 'confirmed' => '1'])
+            ->assertSessionHasNoErrors()->assertRedirectToRoute('returns.status', $claim->token);
+        $this->get($upload)->assertRedirectToRoute('returns.status', $claim->token);
+        $this->post($upload)->assertForbidden();
+        Http::assertSentCount(5);
+        $ready = Http::recorded()->last()[0]['message']['text'];
+        $this->assertStringContainsString('Siap dikirim', $ready);
+        $this->assertStringContainsString('Kirim ke gudang Cirebon.', $ready);
+        $this->assertStringContainsString('Sertakan formulir asli', $ready);
     }
 
     public static function freshResults(): array
@@ -610,13 +852,68 @@ class DealerReturnTest extends TestCase
     {
         config(['services.whatsapp_gateway.url' => 'https://wag.test', 'services.whatsapp_gateway.token' => 'testing']);
         Http::preventStrayRequests();
-        Http::fake(['https://wag.test/api/v1/messages' => Http::response(['ok' => true], 202)]);
+        Http::fake([
+            'https://wag.test/api/v1/attachments' => Http::response(['data' => ['id' => 'fresh-form']], 201),
+            'https://wag.test/api/v1/messages' => Http::response(['ok' => true], 202),
+        ]);
         $claim = DealerReturn::factory()->create(['category' => 'FRESH']);
         app(DealerReturnService::class)->review($claim, 'approved', 'Kirim ke depo Bandung.', $this->admin());
         $this->get(route('returns.status', $claim->token))->assertOk()
             ->assertSee('kondisi unit, dus, dan segel')->assertDontSee('Keputusan penggantian unit');
-        Http::assertSent(fn ($request): bool => str_contains($request['message']['text'], 'kondisi unit, dus, dan segel')
-            && ! str_contains($request['message']['text'], 'Keputusan penggantian unit'));
+        Http::assertSentCount(3);
+        $text = Http::recorded()->last()[0]['message']['text'];
+        $this->assertStringContainsString('kondisi unit, dus, dan segel', $text);
+        $this->assertStringNotContainsString('Keputusan penggantian unit', $text);
+    }
+
+    public function test_approval_keeps_the_upload_link_when_the_gateway_cannot_store_the_pdf(): void
+    {
+        config(['services.whatsapp_gateway.url' => 'https://wag.test/api/v1/messages', 'services.whatsapp_gateway.token' => 'testing']);
+        Http::preventStrayRequests();
+        Http::fake([
+            'https://wag.test/api/v1/attachments' => Http::response(status: 503),
+            'https://wag.test/api/v1/messages' => Http::response(status: 201),
+        ]);
+        $claim = DealerReturn::factory()->create();
+
+        app(DealerReturnService::class)->review($claim, 'approved', 'Kirim ke depo.', $this->admin());
+
+        $this->assertSame(DealerReturn::AWAITING_SIGNATURES, $claim->refresh()->status);
+        Http::assertSentCount(2);
+        $text = Http::recorded()->last()[0]['message']['text'];
+        $this->assertStringContainsString('Jika PDF belum diterima', $text);
+        $this->assertStringContainsString('Cek Status Retur', $text);
+        $this->assertStringContainsString(route('returns.upload', $claim->token).'?', $text);
+        $this->assertStringNotContainsString(route('returns.pdf', $claim->token), $text);
+    }
+
+    public function test_local_warehouse_receipt_notifies_the_dealer_once_without_a_database_worker(): void
+    {
+        $this->app->detectEnvironment(fn (): string => 'local');
+        config([
+            'queue.default' => 'database',
+            'services.whatsapp_gateway.url' => 'https://wag.test',
+            'services.whatsapp_gateway.token' => 'testing',
+        ]);
+        Http::preventStrayRequests();
+        Http::fake(['https://wag.test/api/v1/messages' => Http::response(['ok' => true], 201)]);
+        $claim = DealerReturn::factory()->create(['status' => 'approved']);
+        $this->actingAs($this->admin($claim->depo_id));
+        $action = TestAction::make('receive')->table($claim);
+        $page = Livewire::test(ManageDealerReturns::class)->mountAction($action);
+        Http::assertNothingSent();
+        $page->callMountedAction()->assertHasNoActionErrors();
+        $this->assertSame('awaiting_inspection', $claim->refresh()->status);
+        $this->assertDatabaseEmpty('jobs');
+        defer()->invoke();
+        Livewire::test(ManageDealerReturns::class)->assertActionHidden($action);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request): bool => $request['recipient']['value'] === $claim->phone
+            && str_contains($request['message']['text'], $claim->number())
+            && str_contains($request['message']['text'], $claim->unitName())
+            && str_contains($request['message']['text'], 'sudah diterima di gudang dan sedang diperiksa')
+            && str_contains($request['message']['text'], route('returns.status', $claim->token))
+            && ! str_contains($request['message']['text'], 'Silakan kirim unit'));
     }
 
     public function test_physical_inspection_returns_the_original_unit_with_a_private_photo_and_completes(): void
@@ -636,7 +933,7 @@ class DealerReturnTest extends TestCase
         $this->assertSame($claim->imei, $claim->active_imei);
         $proof = route('returns.inspection-photo', $claim->token);
         $this->get($proof)->assertNotFound();
-        Http::assertSent(fn ($request): bool => str_contains($request['message']['text'], 'Menunggu pemeriksaan'));
+        Http::assertSent(fn ($request): bool => str_contains($request['message']['text'], 'Barang diterima · Dalam pemeriksaan'));
         $reason = 'Ada bekas benturan pada bodi yang tidak terlihat di video.';
         $page = Livewire::test(ManageDealerReturns::class)
             ->filterTable('status', 'awaiting_inspection')->assertCanSeeTableRecords([$claim])
@@ -758,6 +1055,12 @@ class DealerReturnTest extends TestCase
         ];
         $first = DealerReturn::factory()->create([
             'imei' => '012345678901234', 'phone' => '081234567890', 'pic' => '=1+1',
+            'category' => '', 'complaint' => 'Gambar buram', 'dealer_code' => null,
+            'additional_data' => [
+                'reported_dealer_code' => 'DL-01', 'city' => 'Cirebon', 'sales_name' => 'Rina',
+                'imei_2' => '012345678901235', 'serial_number' => 'SN-01', 'damage_types' => ['Kamera'],
+                'requested_resolution' => 'Ganti unit baru',
+            ],
             'history' => [['status' => 'completed', 'note' => 'Kurangi tagihan faktur terkait.']],
         ] + $data);
         DealerReturn::factory()->count(10)->create($data);
@@ -797,6 +1100,15 @@ class DealerReturnTest extends TestCase
         $this->assertSame('=1+1', $start['Nama PIC']);
         $this->assertSame('081234567890', $start['WhatsApp']);
         $this->assertSame('012345678901234', $start['IMEI']);
+        $this->assertSame('012345678901235', $start['IMEI 2']);
+        $this->assertSame('SN-01', $start['Nomor seri']);
+        $this->assertSame('DL-01', $start['Kode dealer']);
+        $this->assertSame('Cirebon', $start['Kota']);
+        $this->assertSame('Rina', $start['Nama sales']);
+        $this->assertSame('Kamera', $start['Jenis kerusakan']);
+        $this->assertSame('Gambar buram', $start['Detail kerusakan']);
+        $this->assertSame('Ganti unit baru', $start['Usulan dealer']);
+        $this->assertSame('FRESH', $end['Kategori lama']);
         $this->assertSame('Selesai', $start['Riwayat']);
         $this->assertSame('Layak diretur', $start['Status']);
         $this->assertSame('Balik Nota', $start['Hasil retur']);
@@ -877,7 +1189,7 @@ class DealerReturnTest extends TestCase
         $claim = DealerReturn::factory()->create(['status' => 'approved']);
         $url = route('returns.status', $claim->token);
         $this->withSession(['dealer_return_phone' => $claim->phone])->get(route('returns.track'))
-            ->assertOk()->assertSee(['Disetujui untuk dikirim', 'Lihat detail'])->assertDontSee('Isi resi');
+            ->assertOk()->assertSee(['Siap dikirim', 'Lihat detail'])->assertDontSee('Isi resi');
         $this->get($url)->assertOk()->assertSee(['Petunjuk pengiriman', $claim->number()])
             ->assertDontSee(['Konfirmasi pengiriman', 'tracking_number', 'Simpan resi']);
         $this->post($url.'/kirim', ['carrier' => 'JNE', 'tracking_number' => 'AWB-001'])->assertNotFound();
@@ -957,6 +1269,7 @@ class DealerReturnTest extends TestCase
 
         $this->post(route('returns.store'), $this->payload())->assertSessionHasNoErrors();
         $claim = DealerReturn::sole();
+        Http::assertSentCount(1);
 
         Http::assertSent(function ($request) use ($claim): bool {
             $text = $request['message']['text'];
@@ -975,6 +1288,7 @@ class DealerReturnTest extends TestCase
             ->assertHasNoActionErrors();
 
         Http::assertSentCount(2);
+        Http::assertNotSent(fn ($request): bool => str_contains($request['message']['text'], 'signature='));
         Http::assertSent(function ($request) use ($claim): bool {
             $text = $request['message']['text'];
 

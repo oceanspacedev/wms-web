@@ -433,7 +433,7 @@
     overflow-x: clip;
 
     .return-section {
-        @apply grid grid-cols-1 gap-5 border-t border-slate-200 py-6 md:grid-cols-[30%_minmax(0,1fr)] md:gap-10 md:py-9 lg:gap-16;
+        @apply grid grid-cols-1 gap-5 border-t border-slate-200 py-6 md:grid-cols-[26%_minmax(0,1fr)] md:gap-8 md:py-7;
     }
 
     .return-section > * {
@@ -441,15 +441,35 @@
     }
 
     .return-section h2 {
-        @apply text-base font-semibold tracking-tight sm:text-lg;
+        @apply text-base font-semibold tracking-tight text-[#1f4e79] sm:text-lg;
     }
 
     .return-section > div:first-child p {
         @apply mt-1.5 leading-relaxed text-slate-500;
     }
 
-    .return-section > div:nth-child(2) label {
+    .return-section > div:nth-child(2) label:not(.flex, .proof-picker) {
         @apply block min-w-0 font-medium text-slate-700;
+    }
+
+    .return-form .return-section, .return-section.return-login {
+        @apply grid-cols-1 gap-5 py-6 sm:py-7;
+    }
+
+    .return-form h2 {
+        @apply text-lg;
+    }
+
+    .return-form label.return-option {
+        @apply flex min-h-10 cursor-pointer items-start gap-3 py-2 font-normal text-slate-800 hover:text-blue-900;
+    }
+
+    .return-option input {
+        @apply mt-0.5 size-4 shrink-0 cursor-pointer accent-[#1f4e79];
+    }
+
+    .return-form :is(input, textarea, select) {
+        @apply scroll-mt-24;
     }
 
     .return-section :is(input:not([type=file]):not([type=radio]):not([type=checkbox]), select, textarea) {
@@ -465,7 +485,7 @@
     }
 
     .proof-grid {
-        @apply grid grid-cols-1 gap-3.5 min-[360px]:grid-cols-2 sm:grid-cols-3 sm:gap-4;
+        @apply grid grid-cols-1 gap-3.5 min-[360px]:grid-cols-2 sm:grid-cols-4 sm:gap-4;
     }
 
     .proof-picker {

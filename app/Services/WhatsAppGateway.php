@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Support\WhatsAppNumber;
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -11,7 +12,19 @@ class WhatsAppGateway
 {
     public const MESSAGES_PATH = '/api/v1/messages';
 
+    private const ATTACHMENTS_PATH = '/api/v1/attachments';
+
     public function send(string $phoneNumber, string $message): bool
+    {
+        return $this->deliver($phoneNumber, $message);
+    }
+
+    public function sendPdf(string $phoneNumber, string $filename, string $pdf): bool
+    {
+        return $this->deliver($phoneNumber, $pdf, $filename);
+    }
+
+    private function deliver(string $phoneNumber, string $content, ?string $pdfFilename = null): bool
     {
         $target = WhatsAppNumber::normalize($phoneNumber);
 
@@ -39,42 +52,47 @@ class WhatsAppGateway
         }
 
         $token = preg_replace('/^Bearer\s+/i', '', trim($token)) ?? trim($token);
-        // PHP lokal (mis. Herd di Windows) kadang belum punya daftar sertifikat CA; isi WAG_CA_BUNDLE dengan file cacert.pem
-        $caBundle = trim((string) config('services.whatsapp_gateway.ca_bundle', ''));
+        $baseUrl = Str::chopEnd(rtrim($url, '/'), self::MESSAGES_PATH);
 
         try {
-            $response = Http::acceptJson()
-                ->when($caBundle !== '', fn ($request) => $request->withOptions(['verify' => $caBundle]))
-                ->withToken($token)
-                ->connectTimeout((float) config('services.whatsapp_gateway.connect_timeout', 5))
-                ->timeout((float) config('services.whatsapp_gateway.timeout', 15))
-                ->withHeaders([
-                    'Idempotency-Key' => 'wms-'.(string) Str::uuid(),
-                ])
-                ->post($this->messagesEndpoint($url), [
-                    'recipient' => [
-                        'type' => 'phone',
-                        'value' => $target,
-                    ],
-                    'message' => [
-                        'type' => 'text',
-                        'text' => $message,
-                    ],
-                    'purpose' => 'notification',
-                    'mode' => 'sync',
-                    'route_key' => 'default',
-                    'client_reference' => 'wms',
-                ]);
+            if ($pdfFilename !== null) {
+                $upload = $this->request($token)
+                    ->attach('file', $content, $pdfFilename, ['Content-Type' => 'application/pdf'])
+                    ->post($baseUrl.self::ATTACHMENTS_PATH);
+                $attachmentId = $upload->json('data.id');
+
+                if (! $upload->successful() || ! is_string($attachmentId) || blank($attachmentId)) {
+                    Log::warning('Gagal mengunggah PDF ke WAG.', ['status' => $upload->status()]);
+
+                    return false;
+                }
+
+                $message = ['type' => 'document', 'attachment' => ['id' => $attachmentId]];
+            } else {
+                $message = ['type' => 'text', 'text' => $content];
+            }
+
+            $response = $this->request($token)->post($baseUrl.self::MESSAGES_PATH, [
+                'recipient' => [
+                    'type' => 'phone',
+                    'value' => $target,
+                ],
+                'message' => $message,
+                'purpose' => 'notification',
+                'mode' => 'sync',
+                'route_key' => 'default',
+                'client_reference' => 'wms',
+            ]);
         } catch (\Throwable $exception) {
             Log::error('Gagal mengirim pesan WhatsApp via WAG.', [
                 'whatsapp_last4' => substr($target, -4),
-                'error' => $exception->getMessage(),
+                'error' => $exception::class,
             ]);
 
             return false;
         }
 
-        if ($response->failed()) {
+        if (! $response->successful()) {
             Log::error('Gagal mengirim pesan WhatsApp via WAG.', [
                 'whatsapp_last4' => substr($target, -4),
                 'status' => $response->status(),
@@ -86,14 +104,16 @@ class WhatsAppGateway
         return true;
     }
 
-    private function messagesEndpoint(string $baseUrl): string
+    private function request(string $token): PendingRequest
     {
-        $baseUrl = rtrim($baseUrl, '/');
+        $caBundle = trim((string) config('services.whatsapp_gateway.ca_bundle', ''));
 
-        if (str_ends_with($baseUrl, self::MESSAGES_PATH)) {
-            return $baseUrl;
-        }
-
-        return $baseUrl.self::MESSAGES_PATH;
+        return Http::acceptJson()
+            ->withoutRedirecting()
+            ->when($caBundle !== '', fn (PendingRequest $request): PendingRequest => $request->withOptions(['verify' => $caBundle]))
+            ->withToken($token)
+            ->connectTimeout((float) config('services.whatsapp_gateway.connect_timeout', 5))
+            ->timeout((float) config('services.whatsapp_gateway.timeout', 15))
+            ->withHeaders(['Idempotency-Key' => 'wms-'.Str::uuid()]);
     }
 }

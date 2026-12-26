@@ -115,7 +115,7 @@ class ServiceCenterTest extends TestCase
             ->setActionData(['status' => 'approved', 'note' => 'Kirim ke depo.'])
             ->callMountedAction()->assertMountedActionModalSee('Ya, setujui pengiriman')
             ->callMountedAction(['confirmed' => true])->assertHasNoActionErrors();
-        $this->assertSame('approved', $claim->refresh()->status);
+        $this->assertSame(DealerReturn::AWAITING_SIGNATURES, $claim->refresh()->status);
         $this->assertNull($claim->service_center);
         Queue::assertPushed(SendDealerReturnWhatsAppJob::class, 1);
     }

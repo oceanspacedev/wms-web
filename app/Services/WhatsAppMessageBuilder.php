@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Correction;
 use App\Models\DealerReturn;
 use App\Models\User;
+use Illuminate\Support\Facades\URL;
 
 class WhatsAppMessageBuilder
 {
@@ -29,8 +30,9 @@ class WhatsAppMessageBuilder
             "Halo *{$claim->pic}* ({$claim->dealer}),",
             '',
             "Pengajuan retur *{$claim->number()}* sudah kami terima.",
-            "Unit: *{$claim->unitName()}* ({$claim->categoryLabel()})",
+            "Unit: *{$claim->unitName()}*".($claim->category ? " ({$claim->categoryLabel()})" : ''),
             'Status: *'.DealerReturn::STATUSES[$claim->status].'*',
+            'Tunggu persetujuan admin gudang sebelum mencetak formulir atau mengirim unit.',
             '',
             'Cek status pengajuan Anda melalui tautan berikut:',
             route('returns.status', $claim->token),
@@ -40,7 +42,7 @@ class WhatsAppMessageBuilder
         ]);
     }
 
-    public function dealerReturnReviewedMessage(DealerReturn $claim, string $status, ?string $note = null): string
+    public function dealerReturnReviewedMessage(DealerReturn $claim, string $status, ?string $note = null, bool $pdfSent = false): string
     {
         $lines = [
             "Halo *{$claim->pic}* ({$claim->dealer}),",
@@ -49,11 +51,28 @@ class WhatsAppMessageBuilder
             'Status: *'.(DealerReturn::STATUSES[$status] ?? $status).'*',
         ];
 
-        if ($status === 'approved') {
+        if ($status === DealerReturn::AWAITING_SIGNATURES) {
+            $expires = now()->addDays(7);
+            $lines[] = '';
+            $lines[] = '*Unit layak dikirim untuk pemeriksaan.* Lengkapi formulir sebelum mengirim unit.';
+            $lines[] = '';
+            $lines[] = $pdfSent
+                ? 'Cetak formulir PDF yang sudah kami kirim di chat ini.'
+                : 'Jika PDF belum diterima, buka *Cek Status Retur* untuk mengunduh dan mencetak formulir.';
+            $lines[] = 'Minta dealer dan sales menandatangani formulir, lalu bubuhkan stempel dealer.';
+            $lines[] = '';
+            $lines[] = '*Unggah foto formulir bertanda tangan*';
+            $lines[] = URL::temporarySignedRoute('returns.upload', $expires, ['claim' => $claim->token]);
+            $lines[] = 'Pastikan nomor retur, kedua tanda tangan, dan stempel terlihat jelas.';
+            $lines[] = 'Tautan unggah ini berlaku 7 hari. Jangan teruskan ke orang lain.';
+            $lines[] = '';
+            $lines[] = 'Kirim unit beserta formulir asli setelah status berubah menjadi *Siap dikirim*.';
+            $lines[] = $claim->approvalNotice();
+        } elseif ($status === 'approved') {
             $lines[] = $claim->depo_name
                 ? "Silakan kirim unit ke depo *{$claim->depo_name}*."
                 : 'Silakan kirim unit ke alamat retur yang diberikan admin.';
-            $lines[] = "Cantumkan nomor retur *{$claim->number()}* pada paket.";
+            $lines[] = "Sertakan formulir asli dan cantumkan nomor retur *{$claim->number()}* pada paket.";
             $lines[] = '';
             $lines[] = $claim->approvalNotice();
         } elseif ($status === 'service') {
