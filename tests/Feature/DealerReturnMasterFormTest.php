@@ -48,6 +48,7 @@ class DealerReturnMasterFormTest extends TestCase
         $reviewer->givePermissionTo(['ViewAny:DealerReturn', 'Update:DealerReturn', 'ViewAny:DealerReturnCategory']);
         $this->actingAs($reviewer)->get($url)->assertForbidden();
         $this->actingAs($this->editor())->get($url)->assertOk()->assertSee(['Master Form', 'Tambah pertanyaan', 'Simpan perubahan']);
+        $this->assertSame('Master Data', MasterForm::getNavigationGroup());
         $this->assertFalse(DealerReturnCategoryResource::shouldRegisterNavigation());
     }
 
