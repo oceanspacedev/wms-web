@@ -15,6 +15,9 @@
             {{ $claim->adminStatusLabel() }}
         </p>
         <div class="flex flex-wrap gap-4 font-medium text-blue-700 dark:text-blue-400">
+            @if (isset($claim->evidence['final_form']))
+                <a href="{{ route('returns.final-form', $claim->token) }}" class="hover:underline">Unduh formulir final</a>
+            @endif
             <a href="{{ route('returns.pdf', $claim->token) }}" class="hover:underline">Unduh PDF</a>
             <a href="{{ route('returns.print', $claim->token) }}" target="_blank" rel="noopener" class="hover:underline">Cetak formulir</a>
             <a href="{{ route('returns.word', $claim->token) }}" class="hover:underline">Unduh Word</a>
@@ -30,6 +33,32 @@
                 <p class="mt-1 whitespace-pre-line">{{ $claim->service_center['address'] }}</p>
                 <p class="mt-1">WhatsApp +{{ $claim->service_center['whatsapp'] }}</p>
             </div>
+        </section>
+    @endif
+
+    @if ($decision === 'awaiting_inspection' || $claim->inspectionDetails())
+        <section>
+            <h3>Pemeriksaan gudang</h3>
+            <dl>
+                <div>
+                    <dt>Barang diterima</dt>
+                    <dd>{{ collect($claim->history)->firstWhere('status', 'awaiting_inspection')['at'] ?? 'Belum tercatat' }}</dd>
+                </div>
+                <div>
+                    <dt>Pemeriksa</dt>
+                    <dd>{{ $decision === 'awaiting_inspection' ? auth()->user()->name : (last($claim->history)['by'] ?? '—') }}</dd>
+                </div>
+                @if ($inspection = $claim->inspectionDetails())
+                    <div>
+                        <dt>IMEI unit dan faktur</dt>
+                        <dd>{{ $inspection['imei_match'] === 'yes' ? 'Sesuai' : 'Tidak sesuai' }}</dd>
+                    </div>
+                    <div>
+                        <dt>Hasil pengecekan</dt>
+                        <dd>{{ $inspection['findings'] }}</dd>
+                    </div>
+                @endif
+            </dl>
         </section>
     @endif
 

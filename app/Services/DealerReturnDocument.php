@@ -134,7 +134,12 @@ final class DealerReturnDocument
             'service_location' => $data['service_location'] ?? str_repeat('.', 45),
             'receiver' => $received['by'] ?? '', 'received' => substr($received['at'] ?? '', 0, 10),
             'sent' => '', 'inspector' => $inspection['by'] ?? '',
-            'result' => DealerReturn::RESOLUTIONS[$claim->resolution] ?? '',
+            'imei_match' => match ($inspection['inspection']['imei_match'] ?? null) {
+                'yes' => 'Ya',
+                'no' => 'Tidak',
+                default => '',
+            },
+            'result' => $inspection['inspection']['findings'] ?? DealerReturn::RESOLUTIONS[$claim->resolution] ?? '',
             'decision' => match ($claim->eligibility()) {
                 'eligible' => 'Diterima',
                 'ineligible' => 'Ditolak',

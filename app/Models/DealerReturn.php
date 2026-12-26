@@ -241,6 +241,17 @@ class DealerReturn extends Model
         return $this->isFreshReturn() ? self::FRESH_RESULTS : self::INSPECTION_RESULTS;
     }
 
+    public function finalFormName(): string
+    {
+        return 'Formulir Final '.$this->number().'.'.pathinfo($this->evidence['final_form'], PATHINFO_EXTENSION);
+    }
+
+    /** @return array{imei_match: string, findings: string, final_confirmed: bool}|null */
+    public function inspectionDetails(): ?array
+    {
+        return collect($this->history)->firstWhere('status', 'completed')['inspection'] ?? null;
+    }
+
     public function requiresInspectionNote(?string $resolution): bool
     {
         return $resolution === 'unchanged' || ($this->isFreshReturn() && filled($resolution));
@@ -273,13 +284,18 @@ class DealerReturn extends Model
             ->where('allows_service', true)->exists();
     }
 
-    public function transition(string $status, ?string $note = null, ?User $reviewer = null, ?ServiceCenter $center = null): void
+    /** @param array{imei_match: string, findings: string, final_confirmed: bool}|null $inspection */
+    public function transition(string $status, ?string $note = null, ?User $reviewer = null, ?ServiceCenter $center = null, ?array $inspection = null): void
     {
         $allowed = $reviewer
             ? $this->exists && match ($this->status) {
                 'pending', 'revision' => isset(self::DECISIONS[$status]),
                 'approved' => $status === 'awaiting_inspection',
                 'awaiting_inspection' => $status === 'completed' && isset($this->inspectionResults()[$this->resolution])
+                    && filled($this->evidence['final_form'] ?? null)
+                    && ($inspection['final_confirmed'] ?? false) === true
+                    && in_array($inspection['imei_match'] ?? null, ['yes', 'no'], true)
+                    && filled($inspection['findings'] ?? null)
                     && (! $this->requiresInspectionNote($this->resolution) || filled($note))
                     && ($this->resolution !== 'unchanged' || filled($this->evidence['inspection'] ?? null)),
                 default => false,
@@ -321,6 +337,7 @@ class DealerReturn extends Model
         $this->history = [...($this->history ?? []), [
             'status' => $status, 'note' => $note, 'at' => now()->format('d/m/Y H:i'),
             'user_id' => $reviewer?->id, 'by' => $reviewer?->name ?? $this->dealer,
+            ...($status === 'completed' ? ['inspection' => $inspection] : []),
         ]];
         $this->save();
     }

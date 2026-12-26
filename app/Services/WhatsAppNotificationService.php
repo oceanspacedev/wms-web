@@ -6,6 +6,7 @@ use App\Models\Correction;
 use App\Models\DealerReturn;
 use App\Models\User;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Throwable;
 
@@ -50,11 +51,39 @@ class WhatsAppNotificationService
             return;
         }
 
-        $pdfSent = $status === DealerReturn::AWAITING_SIGNATURES && $this->sendReturnForm($target, $claim);
-        $message = $this->messages->dealerReturnReviewedMessage($claim, $status, $note, $pdfSent);
+        $formSent = match ($status) {
+            DealerReturn::AWAITING_SIGNATURES => $this->sendReturnForm($target, $claim),
+            'completed' => isset($claim->evidence['final_form']) && $this->sendFinalForm($target, $claim),
+            default => false,
+        };
+        $message = $this->messages->dealerReturnReviewedMessage($claim, $status, $note, $formSent);
 
         if (! $this->gateway->send($target, $message)) {
             throw new RuntimeException('Gagal mengirim notifikasi status retur ke WhatsApp.');
+        }
+    }
+
+    private function sendFinalForm(string $target, DealerReturn $claim): bool
+    {
+        try {
+            $contents = Storage::disk('local')->get($claim->evidence['final_form']);
+            if (! $contents) {
+                throw new RuntimeException('Formulir final tidak tersedia.');
+            }
+
+            $mime = (new \finfo(FILEINFO_MIME_TYPE))->buffer($contents);
+
+            return match ($mime) {
+                'application/pdf' => $this->gateway->sendPdf($target, $claim->finalFormName(), $contents),
+                'image/jpeg', 'image/png' => $this->gateway->sendImage($target, $claim->finalFormName(), $contents, $mime),
+                default => false,
+            };
+        } catch (Throwable $exception) {
+            Log::warning('Gagal memuat formulir final untuk WhatsApp.', [
+                'dealer_return_id' => $claim->id, 'error' => $exception::class,
+            ]);
+
+            return false;
         }
     }
 

@@ -32,6 +32,7 @@ Route::prefix('retur')->name('returns.')->controller(DealerReturnController::cla
     Route::post('status/{claim:token}/formulir', 'uploadSignedForm')->whereUuid('claim')->middleware('throttle:10,1,return-photo')->name('signed-form');
     Route::get('status/{claim:token}/formulir.docx', 'downloadForm')->whereUuid('claim')->name('word');
     Route::get('status/{claim:token}/foto-pemeriksaan', 'inspectionPhoto')->whereUuid('claim')->name('inspection-photo');
+    Route::get('status/{claim:token}/formulir-final', 'finalForm')->whereUuid('claim')->name('final-form');
     Route::post('status/{claim:token}', 'revise')->whereUuid('claim')->middleware('throttle:10,1')->name('revise');
     Route::get('bukti/{claim}/{key}', 'evidence')->name('evidence');
 });

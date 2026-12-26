@@ -64,6 +64,11 @@
                             </p>
                         @endif
                         <div class="flex flex-wrap items-center gap-x-6 gap-y-3 font-semibold text-[#1f4e79]">
+                            @if (isset($item->evidence['final_form']))
+                                <a href="{{ route('returns.final-form', $item->token) }}" class="inline-flex items-center gap-2 py-1 hover:underline">
+                                    <x-heroicon-o-arrow-down-tray class="size-4" /> Unduh formulir final
+                                </a>
+                            @endif
                             @if ($item->canDealerPrint())
                                 <a href="{{ route('returns.pdf', $item->token) }}" class="inline-flex items-center gap-2 py-1 hover:underline">
                                     <x-heroicon-o-arrow-down-tray class="size-4" /> Unduh PDF

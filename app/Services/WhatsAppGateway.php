@@ -24,7 +24,13 @@ class WhatsAppGateway
         return $this->deliver($phoneNumber, $pdf, $filename);
     }
 
-    private function deliver(string $phoneNumber, string $content, ?string $pdfFilename = null): bool
+    public function sendImage(string $phoneNumber, string $filename, string $image, string $mimeType): bool
+    {
+        return in_array($mimeType, ['image/jpeg', 'image/png'], true)
+            && $this->deliver($phoneNumber, $image, $filename, $mimeType);
+    }
+
+    private function deliver(string $phoneNumber, string $content, ?string $filename = null, string $mimeType = 'application/pdf'): bool
     {
         $target = WhatsAppNumber::normalize($phoneNumber);
 
@@ -55,19 +61,19 @@ class WhatsAppGateway
         $baseUrl = Str::chopEnd(rtrim($url, '/'), self::MESSAGES_PATH);
 
         try {
-            if ($pdfFilename !== null) {
+            if ($filename !== null) {
                 $upload = $this->request($token)
-                    ->attach('file', $content, $pdfFilename, ['Content-Type' => 'application/pdf'])
+                    ->attach('file', $content, $filename, ['Content-Type' => $mimeType])
                     ->post($baseUrl.self::ATTACHMENTS_PATH);
                 $attachmentId = $upload->json('data.id');
 
                 if (! $upload->successful() || ! is_string($attachmentId) || blank($attachmentId)) {
-                    Log::warning('Gagal mengunggah PDF ke WAG.', ['status' => $upload->status()]);
+                    Log::warning('Gagal mengunggah lampiran ke WAG.', ['status' => $upload->status()]);
 
                     return false;
                 }
 
-                $message = ['type' => 'document', 'attachment' => ['id' => $attachmentId]];
+                $message = ['type' => $mimeType === 'application/pdf' ? 'document' : 'image', 'attachment' => ['id' => $attachmentId]];
             } else {
                 $message = ['type' => 'text', 'text' => $content];
             }
