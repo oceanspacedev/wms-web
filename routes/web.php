@@ -26,6 +26,11 @@ Route::prefix('retur')->name('returns.')->controller(DealerReturnController::cla
     Route::post('cek/keluar', 'logoutTrack')->name('track.logout');
     Route::get('form/{depo?}', fn () => to_route('returns.create'));
     Route::get('status/{claim:token}', 'status')->whereUuid('claim')->name('status');
+    Route::get('status/{claim:token}/cetak', 'printForm')->whereUuid('claim')->name('print');
+    Route::get('status/{claim:token}/formulir.pdf', 'downloadPdf')->whereUuid('claim')->middleware('throttle:20,1,return-pdf')->name('pdf');
+    Route::get('status/{claim:token}/formulir', 'uploadPage')->whereUuid('claim')->name('upload');
+    Route::post('status/{claim:token}/formulir', 'uploadSignedForm')->whereUuid('claim')->middleware('throttle:10,1,return-photo')->name('signed-form');
+    Route::get('status/{claim:token}/formulir.docx', 'downloadForm')->whereUuid('claim')->name('word');
     Route::get('status/{claim:token}/foto-pemeriksaan', 'inspectionPhoto')->whereUuid('claim')->name('inspection-photo');
     Route::post('status/{claim:token}', 'revise')->whereUuid('claim')->middleware('throttle:10,1')->name('revise');
     Route::get('bukti/{claim}/{key}', 'evidence')->name('evidence');

@@ -37,4 +37,5 @@ frankenphp-worker.php
 *.xls
 *.csv
 *.docx
+!/resources/dealer-return.docx
 *.doc

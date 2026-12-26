@@ -1,6 +1,8 @@
 @php
     [$question, $message, $button, $color] = match ($choice) {
-        'approved' => ['Setujui pengiriman', 'akan diminta mengirim unit untuk pemeriksaan fisik. Hasil retur ditentukan setelah pemeriksaan.', 'Ya, setujui pengiriman', 'success'],
+        'approved' => ['Setujui pengiriman', isset($claim->evidence['signed_form'])
+            ? 'akan diminta mengirim unit beserta formulir asli.'
+            : 'akan menerima formulir PDF yang sudah terisi dan tautan unggah foto melalui WhatsApp. Unit siap dikirim setelah dealer mengunggah foto formulir yang sudah ditandatangani dan distempel.', 'Ya, setujui pengiriman', 'success'],
         'invoice_adjustment' => ['Pilih Balik Nota untuk', 'akan diberi tahu bahwa nilai retur akan mengurangi tagihan faktur terkait.', 'Ya, pilih Balik Nota', 'success'],
         'credit' => ['Pilih Nota Kredit untuk', 'akan diberi tahu bahwa nilai retur akan menjadi saldo kredit untuk pembelian berikutnya.', 'Ya, pilih Nota Kredit', 'info'],
         'exchange' => ['Pilih Tukar Barang untuk', 'akan menerima petunjuk penukaran sesuai keterangan yang Anda isi.', 'Ya, pilih Tukar Barang', 'warning'],

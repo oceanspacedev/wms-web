@@ -5,13 +5,16 @@ namespace App\Services;
 use App\Models\Correction;
 use App\Models\DealerReturn;
 use App\Models\User;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
+use Throwable;
 
 class WhatsAppNotificationService
 {
     public function __construct(
         private WhatsAppGateway $gateway,
         private WhatsAppMessageBuilder $messages,
+        private DealerReturnDocument $documents,
     ) {}
 
     public function sendOtp(string $target, string $otp, ?string $customMessage = null): void
@@ -47,8 +50,25 @@ class WhatsAppNotificationService
             return;
         }
 
-        if (! $this->gateway->send($target, $this->messages->dealerReturnReviewedMessage($claim, $status, $note))) {
+        $pdfSent = $status === DealerReturn::AWAITING_SIGNATURES && $this->sendReturnForm($target, $claim);
+        $message = $this->messages->dealerReturnReviewedMessage($claim, $status, $note, $pdfSent);
+
+        if (! $this->gateway->send($target, $message)) {
             throw new RuntimeException('Gagal mengirim notifikasi status retur ke WhatsApp.');
+        }
+    }
+
+    private function sendReturnForm(string $target, DealerReturn $claim): bool
+    {
+        try {
+            return $this->gateway->sendPdf($target, 'Formulir Retur '.$claim->number().'.pdf', $this->documents->pdf($claim));
+        } catch (Throwable $exception) {
+            Log::warning('Gagal menyiapkan PDF retur untuk WhatsApp.', [
+                'dealer_return_id' => $claim->id,
+                'error' => $exception::class,
+            ]);
+
+            return false;
         }
     }
 

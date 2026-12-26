@@ -24,7 +24,7 @@ class SendDealerReturnWhatsAppJob implements ShouldQueue
 
     public int $maxExceptions = 1;
 
-    public int $timeout = 30;
+    public int $timeout = 55;
 
     public bool $failOnTimeout = true;
 
@@ -33,7 +33,11 @@ class SendDealerReturnWhatsAppJob implements ShouldQueue
         public string $event,
         public ?string $note = null,
         public ?string $status = null,
-    ) {}
+    ) {
+        if (app()->isLocal() && config('queue.default') === 'database') {
+            $this->onConnection('deferred');
+        }
+    }
 
     public function handle(WhatsAppNotificationService $whatsApp): void
     {

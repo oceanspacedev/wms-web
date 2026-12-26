@@ -52,19 +52,29 @@ class DealerReturnResource extends Resource
             ->columns([
                 TextColumn::make('id')->label('No. retur')->formatStateUsing(fn (DealerReturn $record): string => $record->number())
                     ->description(fn (DealerReturn $record): string => $record->created_at->format('d M Y H:i'))->sortable(),
-                TextColumn::make('dealer')->label('Dealer')->searchable(['dealer', 'dealer_code'])->description(fn (DealerReturn $record): string => $record->depo_name ?? 'Form umum'),
+                TextColumn::make('dealer')->label('Dealer')->wrap()
+                    ->searchable(['dealer', 'dealer_code', 'additional_data.reported_dealer_code', 'additional_data.city'])
+                    ->description(fn (DealerReturn $record): string => implode(' · ', array_filter([
+                        $record->dealer_code ?? $record->additional_data['reported_dealer_code'] ?? null,
+                        $record->additional_data['city'] ?? $record->depo_name,
+                    ])) ?: 'Form umum'),
                 TextColumn::make('pic')->label('Nama PIC')->wrap()
                     ->description(fn (DealerReturn $record): string => $record->localPhone())
                     ->searchable(query: fn (Builder $query, string $search): Builder => $query
                         ->where('pic', 'like', "%{$search}%")
                         ->orWhere(fn (Builder $query): Builder => $query->forPhone($search))),
-                TextColumn::make('product')->label('Produk')->state(fn (DealerReturn $record): string => $record->unitName())->searchable(['brand', 'product', 'imei', 'invoice', 'inbound_tracking_number', 'outbound_tracking_number'])
+                TextColumn::make('product')->label('Produk')->state(fn (DealerReturn $record): string => $record->unitName())
+                    ->searchable(['brand', 'product', 'imei', 'additional_data.imei_2', 'additional_data.serial_number', 'invoice', 'inbound_tracking_number', 'outbound_tracking_number'])
                     ->description(fn (DealerReturn $record): ?string => $record->imei),
-                TextColumn::make('category')->label('Kategori')->badge()->color('gray')
-                    ->description(fn (DealerReturn $record): ?string => $record->subcategory),
+                TextColumn::make('complaint')->label('Kerusakan')->wrap()->limit(65)
+                    ->state(fn (DealerReturn $record): ?string => $record->damageSummary() ?: $record->complaint)
+                    ->description(fn (DealerReturn $record): ?string => isset($record->additional_data['requested_resolution'])
+                        ? 'Usulan · '.$record->additional_data['requested_resolution']
+                        : ($record->category ? $record->categoryLabel() : null))
+                    ->searchable(['complaint', 'additional_data.damage_types', 'additional_data.other_damage', 'additional_data.requested_resolution']),
                 TextColumn::make('purchased_at')->label('Dibeli')->date('d M Y')->sortable()
                     ->description(fn (DealerReturn $record): ?string => $record->purchased_at ? $record->purchased_at->diffInDays($record->created_at->startOfDay()).' hari saat diajukan' : null),
-                TextColumn::make('status')->label('Riwayat')->badge()
+                TextColumn::make('status')->label('Riwayat proses')->badge()
                     ->description(fn (DealerReturn $record): ?string => DealerReturn::RESOLUTIONS[$record->resolution] ?? null)
                     ->formatStateUsing(fn (DealerReturn $record): string => $record->adminStatusLabel())
                     ->color(fn (string $state): string => match ($state) {
@@ -73,21 +83,23 @@ class DealerReturnResource extends Resource
                         'rejected' => 'danger',
                         default => 'warning',
                     }),
-                TextColumn::make('eligibility')->label('Status')->badge()->placeholder('—')
+                TextColumn::make('eligibility')->label('Status kelayakan')->badge()->placeholder('Belum dinilai')
                     ->state(fn (DealerReturn $record): ?string => $record->eligibility())
                     ->formatStateUsing(fn (string $state): string => DealerReturn::ELIGIBILITY_LABELS[$state])
                     ->color(fn (string $state): string => $state === 'eligible' ? 'success' : 'danger'),
             ])
             ->filters([
-                SelectFilter::make('status')->label('Riwayat')->options(collect(DealerReturn::REVIEW_LABELS)->except('awaiting_handover')->all()),
-                SelectFilter::make('eligibility')->label('Status')->options(DealerReturn::ELIGIBILITY_LABELS)
+                SelectFilter::make('status')->label('Riwayat proses')->options(collect(DealerReturn::REVIEW_LABELS)->except('awaiting_handover')->all()),
+                SelectFilter::make('eligibility')->label('Status kelayakan')->options(DealerReturn::ELIGIBILITY_LABELS)
                     ->query(fn (Builder $query, array $data): Builder => $query->forEligibility($data['value'] ?? null)),
                 SelectFilter::make('resolution')->label('Hasil retur')->multiple()
                     ->options(DealerReturn::INSPECTION_RESULTS + DealerReturn::RESOLUTIONS),
-                SelectFilter::make('category')->label('Kategori')->options(fn (): array => DealerReturnCategory::whereNull('parent_id')->pluck('name', 'code')->all()),
+                SelectFilter::make('category')->label('Kategori lama')
+                    ->options(fn (): array => DealerReturnCategory::whereNull('parent_id')->pluck('name', 'code')->all())
+                    ->visible(fn (): bool => static::getEloquentQuery()->where('category', '!=', '')->exists()),
                 SelectFilter::make('subcategory')->label('Subkategori')
                     ->options(fn (): array => DealerReturnCategory::whereNotNull('parent_id')->pluck('name', 'code')->all())
-                    ->visible(fn (): bool => DealerReturnCategory::whereNotNull('parent_id')->exists()),
+                    ->visible(fn (): bool => static::getEloquentQuery()->whereNotNull('subcategory')->exists()),
             ])
             ->recordActions([
                 self::returnAction('detail', 'Detail')->authorize('view')
@@ -96,7 +108,7 @@ class DealerReturnResource extends Resource
                     ->modalCancelActionLabel('Tutup'),
                 self::decisionAction(),
                 self::returnAction('receive', 'Terima barang')->authorize('receive')
-                    ->modalDescription('Konfirmasi setelah unit tiba di depo. Dealer akan diberi tahu bahwa unit menunggu pemeriksaan fisik.')
+                    ->modalDescription('Konfirmasi setelah unit tiba di gudang. Dealer akan menerima WhatsApp bahwa barang sudah diterima dan sedang diperiksa.')
                     ->modalSubmitActionLabel('Ya, barang sudah diterima')
                     ->action(fn (DealerReturn $record, DealerReturnService $service) => $service->receive($record, auth()->user()))
                     ->successNotificationTitle('Barang diterima. Silakan periksa kondisi unit.'),

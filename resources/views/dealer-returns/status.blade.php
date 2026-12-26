@@ -2,30 +2,46 @@
 @extends('dealer-returns.layout', ['pageTitle' => $claim->number(), 'copyUrl' => route('returns.status', $claim->token)])
 
 @section('content')
-    @php($note = last($claim->history)['note'] ?? null)
-    <div class="mb-6 flex flex-col gap-3 sm:mb-10 sm:flex-row sm:items-center sm:justify-between">
+    @php
+        $note = $claim->status === 'approved' ? $claim->shippingNote() : (last($claim->history)['note'] ?? null);
+        $details = $claim->additional_data ?? [];
+    @endphp
+    <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
-            <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl lg:text-4xl">Status retur</h1>
-            <p class="mt-2 text-sm text-slate-600 tabular-nums sm:text-base">{{ $claim->number() }}</p>
+            <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">Status retur</h1>
+            <p class="mt-2 text-sm tabular-nums text-slate-600">{{ $claim->number() }} · Diajukan {{ $claim->created_at->format('d/m/Y H:i') }}</p>
         </div>
-        <p @class([
-            'flex items-center gap-2 text-sm font-semibold sm:text-base',
-            'text-emerald-700' => in_array($claim->status, ['approved', 'completed'], true),
-            'text-blue-700' => $claim->status === 'service' || (isset(DealerReturn::PROGRESS[$claim->status]) && $claim->status !== 'completed'),
-            'text-red-700' => $claim->status === 'rejected',
-            'text-amber-800' => $claim->status === 'pending',
-        ])>
-            <span aria-hidden="true" class="size-2 rounded-full bg-current"></span>
-            {{ DealerReturn::STATUSES[$claim->status] }}
-        </p>
+        @include('dealer-returns.status-label', ['status' => $claim->status])
     </div>
 
     <section class="return-section text-sm leading-6">
-        @if ($claim->status === 'approved')
+        @if ($claim->status === DealerReturn::AWAITING_SIGNATURES)
+            <h2>Lengkapi formulir</h2>
+            <div class="space-y-4">
+                <p class="font-semibold">Admin gudang menyetujui pengiriman untuk pemeriksaan. Lengkapi formulir sebelum mengirim unit.</p>
+                <p>{{ $claim->approvalNotice() }}</p>
+                @if (filled($note))
+                    <p class="wrap-anywhere whitespace-pre-line"><strong>Catatan admin</strong><br>{{ $note }}</p>
+                @endif
+                @if ($canPrint)
+                    <a href="{{ route('returns.pdf', $claim->token) }}" class="inline-flex items-center gap-2 rounded-md border border-[#1f4e79] px-4 py-2 font-semibold text-[#1f4e79] hover:bg-blue-50">
+                        <x-heroicon-o-arrow-down-tray class="size-4" /> Unduh PDF
+                    </a>
+                @endif
+                @if ($uploadUrl)
+                    @include('dealer-returns.signed-form')
+                @elseif (! $canSeeDetails)
+                    <a href="{{ route('returns.track') }}" class="inline-flex font-semibold text-[#1f4e79] hover:underline">Verifikasi WhatsApp untuk mengunduh PDF dan mengunggah foto</a>
+                @endif
+            </div>
+        @elseif ($claim->status === 'approved')
             <h2>Petunjuk pengiriman</h2>
             <div class="space-y-2">
+                @if (session('signed_return_id') === $claim->id)
+                    <p role="status" class="font-semibold text-emerald-700">Foto formulir berhasil diunggah. Unit siap dikirim.</p>
+                @endif
                 <p class="font-semibold">{{ $claim->depo_name ? 'Kirim unit ke depo '.$claim->depo_name : 'Silakan kirim unit ke alamat retur yang diberikan admin.' }}</p>
-                <p class="text-slate-600">Cantumkan nomor retur <strong class="font-medium text-slate-900">{{ $claim->number() }}</strong> pada paket.</p>
+                <p class="text-slate-600">Sertakan formulir asli dan cantumkan nomor retur <strong class="font-medium text-slate-900">{{ $claim->number() }}</strong> pada paket.</p>
                 <p class="font-medium">{{ $claim->approvalNotice() }}</p>
                 @if (filled($note))
                     <p class="pt-2 font-medium">Catatan admin</p>
@@ -89,12 +105,12 @@
                 <x-heroicon-s-check-circle class="size-6 shrink-0 text-emerald-600" aria-hidden="true" />
                 <div>
                     <h2>Terima kasih! Pengajuan retur Anda berhasil dikirim.</h2>
-                    <p class="mt-1 text-emerald-900!">Mohon tunggu verifikasi dari tim kami. Kirim unit hanya setelah pengajuan Anda disetujui.</p>
+                    <p class="mt-1 text-emerald-900!">Mohon tunggu verifikasi dari tim kami. Jika disetujui, Anda akan menerima formulir PDF yang sudah terisi dan tautan unggah foto melalui WhatsApp.</p>
                 </div>
             </div>
         @else
             <h2>Langkah berikutnya</h2>
-            <p>Periksa hasil verifikasi melalui halaman ini. Tunggu persetujuan admin sebelum mengirim unit.</p>
+            <p>Admin gudang akan memeriksa pengajuan. Tunggu persetujuan sebelum mencetak dan menandatangani formulir. Jangan kirim unit dulu.</p>
         @endif
     </section>
 
@@ -119,41 +135,67 @@
     @endif
 
     <section class="return-section text-sm">
-        <h2>Detail unit</h2>
-        <dl class="grid grid-cols-2 gap-x-5 gap-y-4 leading-6 sm:grid-cols-[2fr_1fr_1fr]">
-            <div class="col-span-2 min-w-0 sm:col-span-1">
-                <dt class="text-slate-500">Produk</dt>
-                <dd class="font-medium wrap-anywhere">{{ $claim->unitName() }}</dd>
+        <h2>Ringkasan pengajuan</h2>
+        <div class="space-y-5">
+            <dl class="grid gap-x-6 gap-y-4 leading-6 sm:grid-cols-2">
+                <div>
+                    <dt class="text-slate-500">Produk</dt>
+                    <dd class="font-medium wrap-anywhere">{{ $claim->unitName() }}</dd>
+                    @if ($canSeeDetails && ($variant = implode(' · ', array_filter([$details['color'] ?? null, $details['memory'] ?? null]))))
+                        <dd class="text-slate-600 wrap-anywhere">{{ $variant }}</dd>
+                    @endif
+                </div>
+                @if ($claim->imei)
+                    <div>
+                        <dt class="text-slate-500">IMEI</dt>
+                        <dd class="font-medium tabular-nums">•••• {{ substr($claim->imei, -4) }}</dd>
+                        @if ($canSeeDetails && filled($details['imei_2'] ?? null))
+                            <dd class="font-medium tabular-nums">•••• {{ substr($details['imei_2'], -4) }}</dd>
+                        @endif
+                    </div>
+                @endif
+                @if ($canSeeDetails)
+                    @include('dealer-returns.submission-summary')
+                @endif
+            </dl>
+            <div class="flex flex-wrap gap-x-5 gap-y-3 font-medium text-[#1f4e79]">
+                @if ($canPrint)
+                    @if ($claim->status !== DealerReturn::AWAITING_SIGNATURES)
+                        <a class="inline-flex items-center gap-2 hover:underline" href="{{ route('returns.pdf', $claim->token) }}">
+                            <x-heroicon-o-arrow-down-tray class="size-4" /> Unduh PDF
+                        </a>
+                    @endif
+                    <a class="inline-flex items-center gap-2 hover:underline" href="{{ route('returns.print', $claim->token) }}" target="_blank" rel="noopener">
+                        <x-heroicon-o-printer class="size-4" /> Cetak formulir
+                    </a>
+                    <a class="inline-flex items-center gap-2 hover:underline" href="{{ route('returns.word', $claim->token) }}">
+                        <x-heroicon-o-arrow-down-tray class="size-4" /> Unduh Word
+                    </a>
+                @elseif (! $canSeeDetails && $claim->status !== DealerReturn::AWAITING_SIGNATURES)
+                    <a href="{{ route('returns.track') }}" class="hover:underline">Verifikasi WhatsApp untuk melihat detail pengajuan</a>
+                @endif
             </div>
-            <div>
-                <dt class="text-slate-500">IMEI</dt>
-                <dd class="font-medium tabular-nums">{{ $claim->imei ? '•••• '.substr($claim->imei, -4) : '—' }}</dd>
-            </div>
-            <div>
-                <dt class="text-slate-500">Kategori retur</dt>
-                <dd class="font-medium wrap-anywhere">{{ $claim->categoryLabel() }}</dd>
-            </div>
-        </dl>
+        </div>
     </section>
 
     <section class="return-section text-sm">
         <h2>Riwayat pengajuan</h2>
         <ol class="border-l border-slate-200">
-            @foreach ($claim->history as $event)
+            @foreach (array_reverse($claim->history ?? []) as $event)
                 <li class="relative pb-5 pl-5 last:pb-0">
                     <span aria-hidden="true" @class([
                         'absolute top-1 -left-1.5 size-3 rounded-full ring-4 ring-white',
-                        'bg-slate-300' => ! $loop->last,
-                        'bg-emerald-600' => $loop->last && $event['status'] === 'completed',
-                        'bg-red-600' => $loop->last && $event['status'] === 'rejected',
-                        'bg-blue-600' => $loop->last && $event['status'] === 'service',
-                        'bg-amber-500' => $loop->last && ! in_array($event['status'], ['completed', 'rejected', 'service'], true),
+                        'bg-slate-300' => ! $loop->first,
+                        'bg-emerald-600' => $loop->first && in_array($event['status'], ['approved', 'completed'], true),
+                        'bg-red-600' => $loop->first && $event['status'] === 'rejected',
+                        'bg-blue-600' => $loop->first && ! in_array($event['status'], ['approved', 'completed', 'rejected', 'pending'], true),
+                        'bg-amber-500' => $loop->first && $event['status'] === 'pending',
                     ])></span>
                     <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                         <span class="font-medium">{{ DealerReturn::STATUSES[$event['status']] }}</span>
                         <span class="text-slate-500 tabular-nums">{{ $event['at'] }}</span>
                     </div>
-                    @if (! $loop->last && filled($event['note']) && $event['status'] !== 'awaiting_handover')
+                    @if (! $loop->first && filled($event['note'] ?? null) && $event['status'] !== 'awaiting_handover' && ! ($event['status'] === DealerReturn::AWAITING_SIGNATURES && $claim->status === 'approved'))
                         <p class="mt-1 leading-6 wrap-anywhere whitespace-pre-line text-slate-600">{{ $event['note'] }}</p>
                     @endif
                 </li>
@@ -162,7 +204,7 @@
     </section>
 
     <div class="flex flex-col gap-4 border-t border-slate-200 pt-6 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-5">
-        <p class="max-w-md leading-6 text-slate-600">Simpan tautan ini atau gunakan nomor WhatsApp Anda di halaman cek status untuk melihat perkembangan retur.</p>
+        <p class="max-w-md leading-6 text-slate-600">Simpan tautan ini untuk memantau retur Anda.</p>
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
             <a href="{{ route('returns.track') }}" class="w-full rounded-md border border-slate-300 bg-white px-5 py-3 text-center font-medium text-slate-700 transition hover:bg-slate-50 sm:w-auto">Semua retur saya</a>
             <a href="{{ route('returns.create') }}" class="w-full shrink-0 rounded-md bg-amber-500 px-6 py-3 text-center font-semibold text-slate-950 shadow-xs transition hover:bg-amber-400 sm:w-auto">Ajukan retur baru</a>
