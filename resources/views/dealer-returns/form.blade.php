@@ -1,15 +1,26 @@
 @use('App\Support\DealerReturnForm')
 @use('App\Models\DealerReturn')
-@extends('dealer-returns.layout', ['pageTitle' => 'Formulir Retur Handphone Dealer', 'copyUrl' => $claim ? null : route('returns.create')])
+@extends('dealer-returns.layout', ['pageTitle' => $title ?? DealerReturnForm::TITLE, 'copyUrl' => $claim ? null : route('returns.create')])
 
 @section('content')
     @php
         $uploads = array_filter($fields, fn (array $field): bool => in_array($field['type'], ['photo', 'video'], true));
+        $groupQuestions = static fn (string $group): array => array_filter(
+            array_diff_key($fields, $uploads),
+            fn (array $field, string $key): bool => str_starts_with($key, 'extra_') && ($field['group'] ?? 'extra') === $group,
+            ARRAY_FILTER_USE_BOTH,
+        );
+        $dealerExtras = $groupQuestions('dealer');
+        $unitExtras = $groupQuestions('unit');
+        $conditionExtras = $groupQuestions('condition');
+        $questions = $groupQuestions('extra');
+        $required = static fn (string $key): bool => ($fields[$key]['mode'] ?? null) === 'required';
+        $eitherProof = ! $claim && isset($fields['damage'], $fields['issue']) && ! $required('damage') && ! $required('issue');
         $oldValue = static fn (string $key, ?string $default = null): ?string => is_string(old($key)) ? old($key) : $default;
     @endphp
-    <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">{{ $claim ? 'Revisi '.$claim->number() : 'Formulir Retur Handphone Dealer' }}</h1>
+    <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">{{ $claim ? 'Revisi '.$claim->number() : $title }}</h1>
     <p class="mt-2 text-sm leading-6 text-slate-600">
-        {{ $claim ? $claim->dealer : 'Satu formulir untuk satu unit. Nomor retur dan tanggal pengajuan terisi otomatis.' }}
+        {{ $claim ? $claim->dealer : $description }}
         <span class="whitespace-nowrap"><span class="text-red-600">*</span> Wajib diisi</span>
     </p>
     <form method="post" action="{{ $claim ? route('returns.revise', $claim->token) : route('returns.store') }}" enctype="multipart/form-data" class="return-form mt-7 text-sm">
@@ -31,30 +42,29 @@
             <h2>Data Dealer</h2>
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5">
                 @unless ($claim)
-                    <label>Nama Dealer <span class="text-red-600">*</span>
-                        <input required name="dealer" maxlength="150" autocomplete="organization" value="{{ $oldValue('dealer') }}">
-                    </label>
-                    <label>Kode Dealer
-                        <input name="reported_dealer_code" maxlength="100" value="{{ $oldValue('reported_dealer_code') }}">
-                    </label>
-                    <label>Alamat
-                        <input name="address" maxlength="500" autocomplete="street-address" value="{{ $oldValue('address') }}">
-                    </label>
-                    <label>Kota
-                        <input name="city" maxlength="100" autocomplete="address-level2" value="{{ $oldValue('city') }}">
-                    </label>
+                    @foreach (['dealer' => 150, 'reported_dealer_code' => 100, 'address' => 500, 'city' => 100] as $key => $length)
+                        @isset($fields[$key])
+                            <label>{{ $fields[$key]['label'] }} @if ($required($key))<span class="text-red-600">*</span>@endif
+                                <input name="{{ $key }}" @required($required($key)) maxlength="{{ $length }}"
+                                    autocomplete="{{ ['dealer' => 'organization', 'address' => 'street-address', 'city' => 'address-level2'][$key] ?? 'off' }}" value="{{ $oldValue($key) }}">
+                            </label>
+                        @endisset
+                    @endforeach
                 @endunless
-                <label>Nama PIC <span class="text-red-600">*</span>
+                <label>{{ $fields['pic']['label'] ?? 'Nama PIC' }} <span class="text-red-600">*</span>
                     <input required name="pic" autocomplete="name" maxlength="120" value="{{ $oldValue('pic', $claim?->pic) }}">
                 </label>
-                <label>No. HP / WhatsApp <span class="text-red-600">*</span>
+                <label>{{ $fields['phone']['label'] ?? 'No. HP / WhatsApp' }} <span class="text-red-600">*</span>
                     <input required name="phone" type="tel" autocomplete="tel" value="{{ $oldValue('phone', $claim?->phone) }}" placeholder="081234567890">
                 </label>
-                @unless ($claim)
-                    <label>Nama Sales
-                        <input name="sales_name" maxlength="120" value="{{ $oldValue('sales_name') }}">
+                @if (! $claim && isset($fields['sales_name']))
+                    <label>{{ $fields['sales_name']['label'] }} @if ($required('sales_name'))<span class="text-red-600">*</span>@endif
+                        <input name="sales_name" @required($required('sales_name')) maxlength="120" value="{{ $oldValue('sales_name') }}">
                     </label>
-                @endunless
+                @endif
+                @if (! $claim && $dealerExtras)
+                    @include('dealer-returns.extra-fields', ['items' => $dealerExtras, 'inGrid' => true])
+                @endif
             </div>
         </section>
         @unless ($claim)
@@ -62,42 +72,50 @@
                 <h2>Data Barang</h2>
                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5">
                     @foreach (['brand', 'product', 'color', 'memory', 'serial_number', 'invoice'] as $key)
-                        <label>{{ $fields[$key]['label'] ?? DealerReturnForm::UNIT[$key] }}
-                            @isset($fields[$key]) <span class="text-red-600">*</span> @endisset
-                            <input name="{{ $key }}" @required(isset($fields[$key])) maxlength="{{ $key === 'product' ? 150 : 100 }}" value="{{ $oldValue($key) }}">
+                        @continue(! isset($fields[$key]))
+                        <label>{{ $fields[$key]['label'] }}
+                            @if ($required($key)) <span class="text-red-600">*</span> @endif
+                            <input name="{{ $key }}" @required($required($key)) maxlength="{{ $key === 'product' ? 150 : 100 }}" value="{{ $oldValue($key) }}">
                         </label>
                     @endforeach
                     <div class="grid grid-cols-1 gap-4 sm:col-span-2 sm:grid-cols-3">
                         @foreach (['purchased_at', 'activated_at', 'damage_discovered_at'] as $key)
-                            <label>{{ $fields[$key]['label'] ?? DealerReturnForm::UNIT[$key] }}
-                                @if ($key === 'purchased_at') <span class="text-red-600">*</span> @endif
-                                <input name="{{ $key }}" type="date" max="{{ today()->toDateString() }}" value="{{ $oldValue($key) }}"
-                                    @if ($key === 'purchased_at') required min="{{ today()->subDays(DealerReturn::MAX_DAYS)->toDateString() }}" @endif>
+                            @continue(! isset($fields[$key]))
+                            <label>{{ $fields[$key]['label'] }}
+                                @if ($required($key)) <span class="text-red-600">*</span> @endif
+                                <input name="{{ $key }}" @required($required($key)) type="date" max="{{ today()->toDateString() }}" value="{{ $oldValue($key) }}"
+                                    @if ($key === 'purchased_at') min="{{ today()->subDays(DealerReturn::MAX_DAYS)->toDateString() }}" @endif>
                                 @if ($key === 'purchased_at')
                                     <span class="mt-1 block text-xs font-normal text-slate-500">Maksimal {{ DealerReturn::MAX_DAYS }} hari sejak pembelian.</span>
                                 @endif
                             </label>
                         @endforeach
                     </div>
-                    @foreach (['imei' => 'IMEI 1', 'imei_2' => 'IMEI 2'] as $key => $label)
-                        <label>{{ $label }} @if ($key === 'imei') <span class="text-red-600">*</span> @endif
-                            <input name="{{ $key }}" @required($key === 'imei') inputmode="numeric" pattern="[0-9]{15}" maxlength="15" value="{{ $oldValue($key) }}" placeholder="15 digit">
+                    @foreach (['imei', 'imei_2'] as $key)
+                        @continue(! isset($fields[$key]))
+                        <label>{{ $fields[$key]['label'] }} @if ($required($key)) <span class="text-red-600">*</span> @endif
+                            <input name="{{ $key }}" @required($required($key)) inputmode="numeric" pattern="[0-9]{15}" maxlength="15" value="{{ $oldValue($key) }}" placeholder="15 digit">
                         </label>
                     @endforeach
                     <p class="-mt-2 text-xs text-slate-600 sm:col-span-2">Cek IMEI dengan menekan <strong>*#06#</strong> atau lihat label pada dus.</p>
+                    @if ($unitExtras)
+                        @include('dealer-returns.extra-fields', ['items' => $unitExtras, 'inGrid' => true])
+                    @endif
                 </div>
             </section>
+            @isset($fields['damage_types'])
             <section class="return-section">
-                <h2>Jenis Kerusakan</h2>
+                <h2>{{ $fields['damage_types']['label'] }} @if ($required('damage_types'))<span class="text-red-600">*</span>@endif</h2>
                 @include('dealer-returns.choices', ['name' => 'damage_types', 'heading' => true])
                 <label data-follow-up="Lainnya">Kerusakan lainnya <span class="text-red-600">*</span>
                     <input name="other_damage" maxlength="255" value="{{ $oldValue('other_damage') }}">
                 </label>
             </section>
+            @endisset
         @endunless
         @isset($fields['complaint'])
             <section class="return-section">
-                <h2><label for="complaint">Detail Kerusakan @if ($fields['complaint']['mode'] === 'required')<span class="text-red-600">*</span>@endif</label></h2>
+                <h2><label for="complaint">{{ $fields['complaint']['label'] }} @if ($required('complaint'))<span class="text-red-600">*</span>@endif</label></h2>
                 <div>
                     <p id="complaint-hint" class="mb-2 text-slate-600">Jelaskan gejala, kapan terjadi, dan seberapa sering.</p>
                     <textarea id="complaint" aria-describedby="complaint-hint" name="complaint" rows="4" maxlength="3000" @required($fields['complaint']['mode'] === 'required')>{{ $oldValue('complaint', $claim?->complaint) }}</textarea>
@@ -105,20 +123,36 @@
             </section>
         @endisset
         @unless ($claim)
+            @if ($conditionExtras || array_intersect(['unit_status', 'physical_condition', 'included_items', 'serviced', 'account_checks'], array_keys($fields)))
             <section class="return-section">
                 <h2>Kondisi dan Kelengkapan Unit</h2>
                 @foreach (['unit_status', 'physical_condition', 'included_items', 'serviced'] as $name)
+                    @continue(! isset($fields[$name]))
                     @include('dealer-returns.choices', ['name' => $name])
                 @endforeach
+                @isset($fields['serviced'])
                 <label data-follow-up="Pernah">Tempat servis <span class="text-red-600">*</span>
                     <input name="service_location" maxlength="255" value="{{ $oldValue('service_location') }}">
                 </label>
-                @include('dealer-returns.choices', ['name' => 'account_checks'])
+                @endisset
+                @includeWhen(isset($fields['account_checks']), 'dealer-returns.choices', ['name' => 'account_checks'])
+                @if ($conditionExtras)
+                    @include('dealer-returns.extra-fields', ['items' => $conditionExtras])
+                @endif
             </section>
+            @endif
+            @isset($fields['requested_resolution'])
             <section class="return-section">
-                <h2>Penyelesaian yang Diajukan</h2>
+                <h2>{{ $fields['requested_resolution']['label'] }} @if ($required('requested_resolution'))<span class="text-red-600">*</span>@endif</h2>
                 @include('dealer-returns.choices', ['name' => 'requested_resolution', 'heading' => true])
             </section>
+            @endisset
+            @if ($questions)
+                <section class="return-section">
+                    <h2>Informasi tambahan</h2>
+                    @include('dealer-returns.extra-fields', ['items' => $questions])
+                </section>
+            @endif
         @endunless
         @if ($uploads)
             <section class="return-section">
@@ -126,8 +160,8 @@
                     <h2>Lampiran</h2>
                     @if ($claim)
                         <p>Pilih hanya berkas pengganti. Bukti lainnya tetap tersimpan.</p>
-                    @else
-                        <p>Lampirkan salinan invoice, foto atau video kerusakan, dan foto label IMEI.</p>
+                    @elseif ($eitherProof)
+                        <p>Lampirkan minimal satu bukti berupa {{ $fields['damage']['label'] }} atau {{ $fields['issue']['label'] }}.</p>
                     @endif
                     <p>JPG atau PNG maksimal 5 MB per foto. Video MP4 atau MOV. Total maksimal 99 MB.</p>
                 </div>
@@ -184,7 +218,8 @@
 
     function updateFollowUps() {
         for (const label of form.querySelectorAll('[data-follow-up]')) {
-            const selected = form.querySelector('input[value="' + label.dataset.followUp + '"]:checked');
+            const name = label.dataset.followUp === 'Pernah' ? 'serviced' : 'damage_types[]';
+            const selected = form.querySelector('input[name="' + name + '"][value="' + label.dataset.followUp + '"]:checked');
             const input = label.querySelector('input');
             label.hidden = input.disabled = !selected;
             input.required = Boolean(selected);
@@ -192,13 +227,19 @@
     }
 
     function updateProofRequirement() {
-        if (@js(! $claim)) {
+        if (@js($eitherProof)) {
             form.elements.damage.required = !form.elements.issue.files.length;
         }
     }
 
     form.addEventListener('change', updateFollowUps);
     updateFollowUps();
+    for (const group of form.querySelectorAll('[data-required-group]')) {
+        const first = group.querySelector('input');
+        const validate = () => first.required = !group.querySelector('input:checked');
+        group.addEventListener('change', validate);
+        validate();
+    }
     for (const input of files) {
         const slot = input.closest('[data-proof]');
         const preview = slot.querySelector('img,video');

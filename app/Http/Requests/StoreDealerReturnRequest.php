@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Models\AppSetting;
 use App\Models\DealerReturn;
 use App\Models\DealerReturnCategory;
 use App\Support\DealerReturnForm;
@@ -11,7 +12,7 @@ use Illuminate\Validation\Validator;
 
 class StoreDealerReturnRequest extends FormRequest
 {
-    /** @var array<string, array{label: string, type: string, mode: string}>|null */
+    /** @var array<string, array{label: string, type: string, mode: string, options?: list<string>}>|null */
     private ?array $fields = null;
 
     /** @var array<string, DealerReturnCategory>|null */
@@ -46,7 +47,7 @@ class StoreDealerReturnRequest extends FormRequest
         return ! $this->route('claim') || $this->route('claim')->status === 'revision';
     }
 
-    /** @return array<string, array{label: string, type: string, mode: string}> */
+    /** @return array<string, array{label: string, type: string, mode: string, options?: list<string>}> */
     public function formFields(): array
     {
         if ($this->fields !== null) {
@@ -112,14 +113,33 @@ class StoreDealerReturnRequest extends FormRequest
             }
         }
         foreach (DealerReturnForm::SINGLE as $key => $options) {
-            $rules[$key] = ['nullable', 'string', Rule::in($options)];
+            $allowed = $fields[$key]['options'] ?? $options;
+            $rules[$key] = ['nullable', 'string', Rule::in($allowed)];
         }
         foreach (DealerReturnForm::MULTIPLE as $key => $options) {
             if ($key === 'damage_types' && ! $hasDamage) {
                 continue;
             }
-            $rules[$key] = ['array', 'list', 'max:'.count($options)];
-            $rules[$key.'.*'] = ['required', 'string', 'distinct', Rule::in($options)];
+            $allowed = $fields[$key]['options'] ?? $options;
+            $rules[$key] = ['array', 'list', 'max:'.count($allowed)];
+            $rules[$key.'.*'] = ['required', 'string', 'distinct', Rule::in($allowed)];
+        }
+
+        if (! $this->has('category')) {
+            foreach (DealerReturnForm::defaults() as $key => $default) {
+                if (! isset($fields[$key])) {
+                    unset($rules[$key], $rules[$key.'.*']);
+                } elseif (isset($rules[$key]) && $fields[$key]['mode'] === 'required') {
+                    $constraints = is_array($rules[$key]) ? $rules[$key] : explode('|', $rules[$key]);
+                    $rules[$key] = ['required', ...array_filter($constraints, fn (mixed $rule): bool => $rule !== 'nullable')];
+                }
+            }
+            if (! isset($fields['serviced'])) {
+                unset($rules['service_location']);
+            }
+            if (! isset($fields['damage_types'])) {
+                unset($rules['other_damage']);
+            }
         }
 
         return $rules;
@@ -130,7 +150,7 @@ class StoreDealerReturnRequest extends FormRequest
     {
         $keys = array_keys(DealerReturnForm::LABELS);
         foreach ($this->formFields() as $key => $field) {
-            if (str_starts_with($key, 'extra_') && in_array($field['type'], ['text', 'date'], true)) {
+            if (str_starts_with($key, 'extra_') && ! in_array($field['type'], ['photo', 'video'], true)) {
                 $keys[] = $key;
             }
         }
@@ -153,6 +173,11 @@ class StoreDealerReturnRequest extends FormRequest
             $rules['dealer'] = 'required|string|max:150';
             $rules += $this->dealerFormRules();
             if ($this->has('category')) {
+                if (AppSetting::getValue(DealerReturnForm::SETTING) !== null) {
+                    $rules['category'] = ['missing'];
+
+                    return $rules;
+                }
                 $subcategories = $this->category()?->activeChildren->pluck('code')->all() ?? [];
                 $rules['category'] = ['required', 'string', Rule::in(array_keys($this->categories))];
                 $rules['subcategory'] = $subcategories ? ['required', 'string', Rule::in($subcategories)] : ['prohibited'];
@@ -168,6 +193,9 @@ class StoreDealerReturnRequest extends FormRequest
         };
         $fields = $this->formFields();
         foreach ($fields as $key => $field) {
+            if (isset($rules[$key])) {
+                continue;
+            }
             $file = in_array($field['type'], ['photo', 'video'], true);
             if ($claim && ! $file && $key !== 'complaint') {
                 continue;
@@ -189,13 +217,20 @@ class StoreDealerReturnRequest extends FormRequest
                     'video' => ['file', 'mimetypes:video/mp4,video/quicktime', 'max:102400'],
                     'date' => ['date_format:Y-m-d'],
                     'text' => ['string', 'max:255'],
+                    'textarea' => ['string', 'max:3000'],
+                    'select' => ['string', Rule::in($field['options'])],
+                    'multiple' => ['array', 'list', 'max:'.count($field['options'])],
                 },
             };
             $required = $field['mode'] === 'required' && ! ($claim && $file);
             $rules[$key] = [$required ? 'required' : 'nullable', ...$constraints];
+            if ($field['type'] === 'multiple') {
+                $rules[$key.'.*'] = ['required', 'string', 'distinct', Rule::in($field['options'])];
+            }
         }
 
-        if (! $claim && ! $this->has('category')) {
+        if (! $claim && ! $this->has('category') && isset($fields['damage'], $fields['issue'])
+            && $fields['damage']['mode'] === 'optional' && $fields['issue']['mode'] === 'optional') {
             $rules['damage'][] = 'required_without:issue';
         }
 
@@ -226,7 +261,14 @@ class StoreDealerReturnRequest extends FormRequest
             $labels[$key.'.*'] = $labels[$key];
         }
 
-        return $labels + array_map(fn (array $field): string => $field['label'], $this->formFields());
+        foreach ($this->formFields() as $key => $field) {
+            $labels[$key] = $field['label'];
+            if ($field['type'] === 'multiple') {
+                $labels[$key.'.*'] = $field['label'];
+            }
+        }
+
+        return $labels;
     }
 
     public function messages(): array
@@ -249,6 +291,7 @@ class StoreDealerReturnRequest extends FormRequest
             'subcategory.in' => 'Pilih subkategori yang sesuai dengan kategori retur.',
             'subcategory.prohibited' => 'Kategori ini tidak memiliki subkategori aktif.',
             'category.in' => 'Pilih kategori retur yang tersedia.',
+            'category.missing' => 'Formulir sudah diperbarui. Muat ulang halaman pengajuan retur.',
             'date_format' => 'Format tanggal :attribute tidak sesuai.',
             'phone.regex' => 'Gunakan nomor WhatsApp Indonesia tanpa spasi.',
             'purchased_at.after_or_equal' => 'Pembelian sudah melewati batas '.DealerReturn::MAX_DAYS.' hari.',
