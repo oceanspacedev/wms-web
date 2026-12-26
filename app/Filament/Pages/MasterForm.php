@@ -29,11 +29,9 @@ class MasterForm extends Page
 
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedAdjustmentsHorizontal;
 
-    protected static string|UnitEnum|null $navigationGroup = 'Retur';
+    protected static string|UnitEnum|null $navigationGroup = 'Master Data';
 
     protected static ?string $title = 'Master Form';
-
-    protected static ?int $navigationSort = 5;
 
     /** @var array<string, mixed> */
     public array $data = [];
