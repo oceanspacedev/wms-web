@@ -39,6 +39,7 @@ final class CorrectionField
      * @param  bool  $freeWhenEmpty  mengisi kolom yang masih kosong tidak perlu persetujuan
      * @param  bool  $unique  nilainya tidak boleh dipakai data lain
      * @param  Closure(string): string|null  $normalizeUsing  dirapikan seperti model menyimpannya
+     * @param  mixed  $emptyValue  nilai yang tersimpan saat kolomnya dikosongkan
      */
     public function __construct(
         public readonly string $name,
@@ -52,6 +53,7 @@ final class CorrectionField
         public readonly bool $freeWhenEmpty = false,
         public readonly bool $unique = false,
         public readonly ?Closure $normalizeUsing = null,
+        public readonly mixed $emptyValue = null,
     ) {}
 
     /**
@@ -87,7 +89,7 @@ final class CorrectionField
 
     /**
      * Bentuk baku untuk disimpan dan dibandingkan: tanggal Y-m-d, nominal dan koordinat angka, teks tanpa spasi di
-     * ujung, kosong = null.
+     * ujung, kosong = $emptyValue.
      */
     public function normalize(mixed $value): mixed
     {
@@ -101,7 +103,7 @@ final class CorrectionField
         }
 
         if ($value === null || (is_string($value) && trim($value) === '')) {
-            return null;
+            return $this->emptyValue;
         }
 
         return match ($this->type) {
