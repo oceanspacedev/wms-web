@@ -88,6 +88,20 @@ class CorrectionPanelTest extends TestCase
         $this->assertSame(Correction::STATUS_APPLIED, $order->corrections()->sole()->status);
     }
 
+    public function test_an_emptied_nota_value_is_saved_as_zero(): void
+    {
+        $order = $this->sj($this->account('Budi', $this->depo('BANDUNG')));
+        $this->actingAs($this->superAdmin());
+
+        Livewire::test(EditTrackingOrder::class, ['record' => $order->getRouteKey()])
+            ->fillForm(['jumlah_value_nota' => null, 'correction_reason' => 'Nota tanpa nilai'])
+            ->call('save')
+            ->assertHasNoFormErrors()
+            ->assertNotified('Perbaikan tersimpan');
+
+        $this->assertSame('0.00', $order->refresh()->jumlah_value_nota);
+    }
+
     public function test_saving_without_changes_marks_a_flagged_sj_checked_without_a_reason(): void
     {
         $budi = $this->account('Budi', $this->depo('BANDUNG'));

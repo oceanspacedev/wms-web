@@ -102,6 +102,27 @@ class TrackingOrderTest extends TestCase
         $this->assertSame($courier->id, TrackingOrder::where('no_sj', 'SJ-WEB-001')->firstOrFail()->user_id);
     }
 
+    public function test_an_sj_created_in_the_panel_without_a_nota_value_gets_zero(): void
+    {
+        $this->actingAs($this->courierWithPanelAccess());
+
+        Livewire::test(CreateTrackingOrder::class)
+            ->fillForm(['no_sj' => 'SJ-WEB-002', 'nama_dealer' => 'Toko Web', 'jumlah_value_nota' => null])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $this->assertSame('0.00', TrackingOrder::where('no_sj', 'SJ-WEB-002')->sole()->jumlah_value_nota);
+    }
+
+    public function test_saving_an_sj_loaded_without_its_nota_value_keeps_the_value(): void
+    {
+        $order = TrackingOrder::create(['no_sj' => 'SJ-WEB-003', 'nama_dealer' => 'Toko Web', 'jumlah_value_nota' => 1500000]);
+
+        TrackingOrder::query()->select(['id', 'notes'])->findOrFail($order->id)->update(['notes' => '4 koli']);
+
+        $this->assertSame(['1500000.00', '4 koli'], [$order->refresh()->jumlah_value_nota, $order->notes]);
+    }
+
     public function test_export_of_the_filtered_period_shows_the_photos_in_excel(): void
     {
         Storage::fake('public');

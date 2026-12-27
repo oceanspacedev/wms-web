@@ -113,6 +113,11 @@ class TrackingOrder extends Model
         });
 
         static::saving(function (TrackingOrder $order): void {
+            // Kolomnya tidak menerima kosong: nilai nota yang dikosongkan disimpan sebagai 0
+            if ($order->isDirty('jumlah_value_nota') && $order->jumlah_value_nota === null) {
+                $order->jumlah_value_nota = 0;
+            }
+
             // Ketikan asli kurir disimpan sekali saat dicatat, sebelum dirapikan; perbaikan berikutnya tidak menimpanya
             if (! $order->exists && blank($order->no_sj_input)) {
                 $order->no_sj_input = $order->no_sj;
@@ -182,7 +187,7 @@ class TrackingOrder extends Model
             new CorrectionField('badan_usaha_id', 'Badan Usaha', CorrectionField::BADAN_USAHA, needsApproval: true, rules: ['integer', Rule::exists('badan_usahas', 'id')->where('is_active', true)]),
             new CorrectionField('nama_dealer', 'Nama Dealer', needsApproval: true, required: true, rules: ['string', 'max:255']),
             new CorrectionField('alamat_dealer', 'Alamat Dealer', rules: ['string', 'max:1000']),
-            new CorrectionField('jumlah_value_nota', 'Nilai Nota', CorrectionField::MONEY, needsApproval: true, rules: ['numeric', 'min:0']),
+            new CorrectionField('jumlah_value_nota', 'Nilai Nota', CorrectionField::MONEY, needsApproval: true, rules: ['numeric', 'min:0'], emptyValue: 0.0),
             new CorrectionField('tanggal_nota', 'Tanggal Nota', CorrectionField::DATE, needsApproval: true, rules: ['date']),
             new CorrectionField('tanggal_pengiriman', 'Tanggal Pengiriman', CorrectionField::DATE, needsApproval: true, rules: ['date']),
             new CorrectionField('nama_penerima', 'Nama Penerima', needsApproval: true, required: true, rules: ['string', 'max:255']),
