@@ -32,7 +32,7 @@ class DealerReturnService
         });
     }
 
-    /** @param array{final_form?: UploadedFile, final_confirmed?: bool, findings?: string, imei_match?: string} $inspection */
+    /** @param array{findings?: string, imei_match?: string} $inspection */
     public function inspect(DealerReturn $record, User $admin, string $resolution, ?string $reason = null, ?UploadedFile $photo = null, array $inspection = []): void
     {
         $stored = [];
@@ -43,25 +43,22 @@ class DealerReturnService
                     'resolution' => ['required', Rule::in(array_keys($claim->inspectionResults()))],
                     'imei_match' => ['required', Rule::in(['yes', 'no'])],
                     'findings' => ['required', 'string', 'max:1000'],
-                    'final_form' => ['required', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:5120'],
-                    'final_confirmed' => ['accepted'],
                     'reason' => [$needsNote ? 'required' : 'nullable', 'string', 'max:1000'],
-                    'photo' => ['exclude_unless:resolution,unchanged', 'required', 'image', 'mimes:jpg,jpeg,png', 'max:5120'],
+                    'photo' => ['exclude_unless:resolution,unchanged', 'nullable', 'image', 'mimes:jpg,jpeg,png', 'max:5120'],
                 ], [], [
                     'reason' => $resolution === 'unchanged' ? 'alasan pengembalian' : 'keterangan untuk dealer',
-                    'photo' => 'foto pemeriksaan', 'final_form' => 'formulir final', 'findings' => 'hasil pengecekan',
-                    'imei_match' => 'kesesuaian IMEI', 'final_confirmed' => 'konfirmasi isi dan paraf',
+                    'photo' => 'foto pemeriksaan', 'findings' => 'hasil pengecekan',
+                    'imei_match' => 'kesesuaian IMEI',
                 ])->validate();
 
-                $stored['final_form'] = $this->storeInspectionFile($claim, $data['final_form'], 'final');
-                if ($resolution === 'unchanged') {
-                    $stored['inspection'] = $this->storeInspectionFile($claim, $data['photo'], 'inspection');
+                if (isset($data['photo'])) {
+                    $stored['inspection'] = $this->storeInspectionPhoto($claim, $data['photo']);
                 }
 
                 $claim->evidence = [...($claim->evidence ?? []), ...$stored];
                 $claim->resolution = $resolution;
                 $claim->transition('completed', filled($reason) ? trim($reason) : null, $admin, inspection: [
-                    'imei_match' => $data['imei_match'], 'findings' => trim($data['findings']), 'final_confirmed' => true,
+                    'imei_match' => $data['imei_match'], 'findings' => trim($data['findings']),
                 ]);
             });
         } catch (Throwable $exception) {
@@ -75,12 +72,11 @@ class DealerReturnService
         }
     }
 
-    private function storeInspectionFile(DealerReturn $claim, UploadedFile $file, string $folder): string
+    private function storeInspectionPhoto(DealerReturn $claim, UploadedFile $file): string
     {
-        $path = Storage::disk('local')->putFile('dealer-returns/'.$claim->id.'/'.$folder, $file);
+        $path = Storage::disk('local')->putFile('dealer-returns/'.$claim->id.'/inspection', $file);
         if (! $path) {
-            $field = $folder === 'final' ? 'final_form' : 'photo';
-            throw ValidationException::withMessages([$field => 'Lampiran pemeriksaan gagal disimpan. Silakan coba lagi.']);
+            throw ValidationException::withMessages(['photo' => 'Lampiran pemeriksaan gagal disimpan. Silakan coba lagi.']);
         }
 
         return $path;

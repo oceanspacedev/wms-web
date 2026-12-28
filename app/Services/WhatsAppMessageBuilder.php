@@ -32,7 +32,7 @@ class WhatsAppMessageBuilder
             "Pengajuan retur *{$claim->number()}* sudah kami terima.",
             "Unit: *{$claim->unitName()}*".($claim->category ? " ({$claim->categoryLabel()})" : ''),
             'Status: *'.DealerReturn::STATUSES[$claim->status].'*',
-            'Tunggu persetujuan admin gudang sebelum mencetak formulir atau mengirim unit.',
+            'Tunggu verifikasi admin gudang. Jika disetujui, kami akan mengirim tautan konfirmasi melalui WhatsApp.',
             '',
             'Cek status pengajuan Anda melalui tautan berikut:',
             route('returns.status', $claim->token),
@@ -42,7 +42,7 @@ class WhatsAppMessageBuilder
         ]);
     }
 
-    public function dealerReturnReviewedMessage(DealerReturn $claim, string $status, ?string $note = null, bool $formSent = false): string
+    public function dealerReturnReviewedMessage(DealerReturn $claim, string $status, ?string $note = null): string
     {
         $lines = [
             "Halo *{$claim->pic}* ({$claim->dealer}),",
@@ -51,28 +51,27 @@ class WhatsAppMessageBuilder
             'Status: *'.(DealerReturn::STATUSES[$status] ?? $status).'*',
         ];
 
-        if ($status === DealerReturn::AWAITING_SIGNATURES) {
-            $expires = now()->addDays(7);
+        if ($status === DealerReturn::AWAITING_DEALER) {
             $lines[] = '';
-            $lines[] = '*Unit layak dikirim untuk pemeriksaan.* Lengkapi formulir sebelum mengirim unit.';
-            $lines[] = '';
-            $lines[] = $formSent
-                ? 'Cetak formulir PDF yang sudah kami kirim di chat ini.'
-                : 'Jika PDF belum diterima, buka *Cek Status Retur* untuk mengunduh dan mencetak formulir.';
-            $lines[] = 'Minta dealer dan sales menandatangani formulir, lalu bubuhkan stempel dealer.';
-            $lines[] = '';
-            $lines[] = '*Unggah foto formulir bertanda tangan*';
-            $lines[] = URL::temporarySignedRoute('returns.upload', $expires, ['claim' => $claim->token]);
-            $lines[] = 'Pastikan nomor retur, kedua tanda tangan, dan stempel terlihat jelas.';
-            $lines[] = 'Tautan unggah ini berlaku 7 hari. Jangan teruskan ke orang lain.';
-            $lines[] = '';
-            $lines[] = 'Kirim unit beserta formulir asli setelah status berubah menjadi *Siap dikirim*.';
+            $lines[] = '*Unit layak dikirim untuk pemeriksaan.*';
             $lines[] = $claim->approvalNotice();
+            if (filled($note)) {
+                $lines[] = 'Catatan admin: '.trim($note);
+            }
+            $lines[] = '';
+            $lines[] = 'Buka tautan ini dan pilih *Setuju* untuk melanjutkan pengiriman atau *Tolak* untuk membatalkan retur.';
+            $lines[] = URL::temporarySignedRoute('returns.confirmation', now()->addDays(7), ['claim' => $claim->token]);
+            $lines[] = 'Tautan berlaku 7 hari. Jangan teruskan ke orang lain.';
+            $lines[] = 'Kirim unit hanya setelah status berubah menjadi *Siap dikirim*.';
+
+            return implode("\n", $lines);
+        } elseif ($status === 'cancelled') {
+            $lines[] = 'Anda memilih untuk membatalkan retur. Jangan kirim unit ke gudang.';
         } elseif ($status === 'approved') {
             $lines[] = $claim->depo_name
                 ? "Silakan kirim unit ke depo *{$claim->depo_name}*."
                 : 'Silakan kirim unit ke alamat retur yang diberikan admin.';
-            $lines[] = "Sertakan formulir asli dan cantumkan nomor retur *{$claim->number()}* pada paket.";
+            $lines[] = "Cantumkan nomor retur *{$claim->number()}* pada paket.";
             $lines[] = '';
             $lines[] = $claim->approvalNotice();
         } elseif ($status === 'service') {
@@ -105,7 +104,9 @@ class WhatsAppMessageBuilder
                 if ($claim->inspectionReason()) {
                     $lines[] = 'Alasan: '.$claim->inspectionReason();
                 }
-                $lines[] = 'Foto hasil pemeriksaan bisa Anda lihat di halaman status retur.';
+                if (isset($claim->evidence['inspection'])) {
+                    $lines[] = 'Foto hasil pemeriksaan bisa Anda lihat di halaman status retur.';
+                }
             } elseif ($claim->resolution === 'replacement') {
                 $lines[] = 'Unit memenuhi syarat retur dan akan diganti dengan unit baru.';
             } elseif ($claim->resolution) {
@@ -124,7 +125,7 @@ class WhatsAppMessageBuilder
             }
         }
 
-        if ($status === 'completed' && isset($claim->evidence['final_form'])) {
+        if ($status === 'completed') {
             if ($inspection = $claim->inspectionDetails()) {
                 $lines[] = '';
                 $lines[] = 'IMEI unit dan faktur '.($inspection['imei_match'] === 'yes' ? 'sesuai.' : 'tidak sesuai.');
@@ -133,9 +134,6 @@ class WhatsAppMessageBuilder
             if ($claim->resolution === 'replacement' && filled($note)) {
                 $lines[] = 'Catatan admin: '.$note;
             }
-            $lines[] = $formSent
-                ? 'Formulir final yang sudah diisi dan diparaf pemeriksa kami kirim di chat ini.'
-                : 'Jika lampiran belum diterima, unduh formulir final melalui *Cek Status Retur*.';
         }
 
         if (filled($note) && $status !== 'completed') {

@@ -31,10 +31,12 @@ class DealerReturn extends Model
         'FRESH' => 'Stok belum terjual, masih baru, belum digunakan, dan segel pabrik utuh. Foto dus tanpa membuka segel.',
     ];
 
-    public const AWAITING_SIGNATURES = 'awaiting_signatures';
+    /** Keep the stored value for outstanding returns and their history. */
+    public const AWAITING_DEALER = 'awaiting_signatures';
 
     public const STATUSES = [
-        self::AWAITING_SIGNATURES => 'Menunggu tanda tangan dan stempel',
+        self::AWAITING_DEALER => 'Menunggu konfirmasi dealer',
+        'cancelled' => 'Dibatalkan oleh dealer',
         'pending' => 'Menunggu verifikasi',
         'revision' => 'Perlu revisi',
         'rejected' => 'Ditolak',
@@ -128,7 +130,7 @@ class DealerReturn extends Model
             $record->token = Str::uuid()->toString();
         });
         static::saving(function (self $record): void {
-            $record->active_imei = in_array($record->status, ['rejected', 'completed', 'service'], true) ? null : $record->imei;
+            $record->active_imei = in_array($record->status, ['rejected', 'cancelled', 'completed', 'service'], true) ? null : $record->imei;
 
             $normalizedPhone = WhatsAppNumber::normalize($record->phone);
             if ($normalizedPhone !== '') {
@@ -226,12 +228,12 @@ class DealerReturn extends Model
 
     public function canDealerPrint(): bool
     {
-        return ! in_array($this->status, ['pending', 'revision', 'rejected', 'service'], true);
+        return ! in_array($this->status, ['pending', 'revision', 'rejected', 'cancelled', 'service'], true);
     }
 
     public function shippingNote(): ?string
     {
-        return collect($this->history)->last(fn (array $event): bool => in_array($event['status'], [self::AWAITING_SIGNATURES, 'approved'], true)
+        return collect($this->history)->last(fn (array $event): bool => in_array($event['status'], [self::AWAITING_DEALER, 'approved'], true)
             && filled($event['note'] ?? null))['note'] ?? null;
     }
 
@@ -246,7 +248,7 @@ class DealerReturn extends Model
         return 'Formulir Final '.$this->number().'.'.pathinfo($this->evidence['final_form'], PATHINFO_EXTENSION);
     }
 
-    /** @return array{imei_match: string, findings: string, final_confirmed: bool}|null */
+    /** @return array{imei_match: string, findings: string}|null */
     public function inspectionDetails(): ?array
     {
         return collect($this->history)->firstWhere('status', 'completed')['inspection'] ?? null;
@@ -284,7 +286,7 @@ class DealerReturn extends Model
             ->where('allows_service', true)->exists();
     }
 
-    /** @param array{imei_match: string, findings: string, final_confirmed: bool}|null $inspection */
+    /** @param array{imei_match: string, findings: string}|null $inspection */
     public function transition(string $status, ?string $note = null, ?User $reviewer = null, ?ServiceCenter $center = null, ?array $inspection = null): void
     {
         $allowed = $reviewer
@@ -292,17 +294,14 @@ class DealerReturn extends Model
                 'pending', 'revision' => isset(self::DECISIONS[$status]),
                 'approved' => $status === 'awaiting_inspection',
                 'awaiting_inspection' => $status === 'completed' && isset($this->inspectionResults()[$this->resolution])
-                    && filled($this->evidence['final_form'] ?? null)
-                    && ($inspection['final_confirmed'] ?? false) === true
                     && in_array($inspection['imei_match'] ?? null, ['yes', 'no'], true)
                     && filled($inspection['findings'] ?? null)
-                    && (! $this->requiresInspectionNote($this->resolution) || filled($note))
-                    && ($this->resolution !== 'unchanged' || filled($this->evidence['inspection'] ?? null)),
+                    && (! $this->requiresInspectionNote($this->resolution) || filled($note)),
                 default => false,
             }
         : match ($status) {
             'pending' => ! $this->exists || $this->status === 'revision',
-            'approved' => $this->exists && $this->status === self::AWAITING_SIGNATURES && filled($this->evidence['signed_form'] ?? null),
+            'approved', 'cancelled' => $this->exists && $this->status === self::AWAITING_DEALER,
             default => false,
         };
 
@@ -329,8 +328,8 @@ class DealerReturn extends Model
             $this->service_center = $contact;
         }
 
-        if ($reviewer && $status === 'approved' && empty($this->evidence['signed_form'])) {
-            $status = self::AWAITING_SIGNATURES;
+        if ($reviewer && $status === 'approved') {
+            $status = self::AWAITING_DEALER;
         }
 
         $this->status = $status;

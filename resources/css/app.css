@@ -275,6 +275,35 @@
     }
 }
 
+.fi-resource-dealer-returns .fi-ta-table {
+    .fi-ta-header-cell.fi-align-end:last-child {
+        text-align: start;
+    }
+
+    .fi-ta-cell {
+        vertical-align: top;
+    }
+
+    .fi-ta-cell-dealer,
+    .fi-ta-cell-pic {
+        min-width: 10rem;
+        overflow-wrap: anywhere;
+    }
+
+    .fi-ta-cell-complaint {
+        min-width: 15rem;
+        overflow-wrap: anywhere;
+    }
+
+    .fi-ta-cell:has(> .fi-ta-actions) {
+        padding-block: 1.125rem;
+
+        > .fi-ta-actions {
+            justify-content: flex-start;
+        }
+    }
+}
+
 /* This dialog keeps its header and close action visible on short screens. */
 .fi-modal-window:has(.allocation-explanation) {
     display: flex;

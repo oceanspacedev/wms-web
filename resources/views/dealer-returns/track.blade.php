@@ -76,7 +76,7 @@
                             @endif
                             <a href="{{ route('returns.status', $item->token) }}" class="inline-flex items-center gap-2 py-1 hover:underline">
                                 {{ match ($item->status) {
-                                    DealerReturn::AWAITING_SIGNATURES => 'Unggah foto formulir',
+                                    DealerReturn::AWAITING_DEALER => 'Konfirmasi pengiriman',
                                     'revision' => 'Kirim revisi',
                                     default => 'Lihat detail',
                                 } }}
