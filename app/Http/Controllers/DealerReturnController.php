@@ -2,8 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\ConfirmDealerReturnRequest;
 use App\Http\Requests\StoreDealerReturnRequest;
-use App\Http\Requests\UploadSignedDealerReturnRequest;
 use App\Jobs\SendDealerReturnWhatsAppJob;
 use App\Models\DealerReturn;
 use App\Models\WhatsappOtp;
@@ -155,20 +155,20 @@ class DealerReturnController extends Controller
         return $this->statusView($claim);
     }
 
-    public function uploadPage(Request $request, DealerReturn $claim): View|RedirectResponse
+    public function confirmationPage(Request $request, DealerReturn $claim): View|RedirectResponse
     {
-        if ($claim->status !== DealerReturn::AWAITING_SIGNATURES) {
+        if ($claim->status !== DealerReturn::AWAITING_DEALER) {
             return to_route('returns.status', $claim->token);
         }
 
         if (! $request->hasValidSignature()) {
-            return to_route('returns.track')->withErrors(['link' => 'Tautan unggah tidak berlaku. Buka pengajuan melalui Cek status retur.']);
+            return to_route('returns.track')->withErrors(['link' => 'Tautan konfirmasi tidak berlaku. Buka pengajuan melalui Cek status retur.']);
         }
 
         return $this->statusView($claim, $request->fullUrl());
     }
 
-    private function statusView(DealerReturn $claim, ?string $uploadUrl = null): View
+    private function statusView(DealerReturn $claim, ?string $confirmationUrl = null): View
     {
         $owner = DealerReturnSession::owns($claim);
         $admin = Gate::allows('view', $claim);
@@ -177,7 +177,7 @@ class DealerReturnController extends Controller
             'claim' => $claim,
             'canSeeDetails' => $owner || $admin,
             'canPrint' => $this->canPrint($claim),
-            'uploadUrl' => $uploadUrl ?? ($owner ? route('returns.signed-form', $claim->token) : null),
+            'confirmationUrl' => $confirmationUrl ?? ($owner ? route('returns.confirm', $claim->token) : null),
         ]);
     }
 
@@ -202,29 +202,25 @@ class DealerReturnController extends Controller
         ]);
     }
 
-    public function uploadSignedForm(UploadSignedDealerReturnRequest $request, DealerReturn $claim): RedirectResponse
+    public function confirmShipment(ConfirmDealerReturnRequest $request, DealerReturn $claim): RedirectResponse
     {
-        $path = $request->file('signed_form')->store('dealer-returns/'.$claim->id.'/signed', 'local');
-        if (! $path) {
-            throw ValidationException::withMessages(['signed_form' => 'Foto gagal disimpan. Coba unggah lagi.']);
-        }
+        $status = $request->validated('decision') === 'approve' ? 'approved' : 'cancelled';
 
-        try {
-            DB::transaction(function () use ($claim, $path, $request): void {
-                $locked = DealerReturn::query()->lockForUpdate()->findOrFail($claim->id);
-                abort_unless($locked->status === DealerReturn::AWAITING_SIGNATURES, 409);
-                abort_unless(DealerReturnSession::owns($locked) || $request->hasValidSignature(), 403);
-                $locked->evidence = ['signed_form' => $path] + ($locked->evidence ?? []);
-                $locked->transition('approved');
-            });
-        } catch (Throwable $exception) {
-            Storage::disk('local')->delete($path);
-            throw $exception;
-        }
+        DB::transaction(function () use ($request, $claim, $status): void {
+            $locked = DealerReturn::query()->lockForUpdate()->findOrFail($claim->id);
+            abort_unless($locked->status === DealerReturn::AWAITING_DEALER, 409);
+            abort_unless(DealerReturnSession::owns($locked) || $request->hasValidSignature(), 403);
 
-        SendDealerReturnWhatsAppJob::dispatch((int) $claim->id, SendDealerReturnWhatsAppJob::EVENT_REVIEWED, $claim->shippingNote(), 'approved')->afterCommit();
+            $locked->transition($status);
+            SendDealerReturnWhatsAppJob::dispatch(
+                (int) $locked->id,
+                SendDealerReturnWhatsAppJob::EVENT_REVIEWED,
+                $status === 'approved' ? $locked->shippingNote() : null,
+                $status,
+            )->afterCommit();
+        });
 
-        return to_route('returns.status', $claim->token)->with('signed_return_id', $claim->id);
+        return to_route('returns.status', $claim->token)->with('dealer_decision_id', $claim->id);
     }
 
     public function printForm(DealerReturn $claim, DealerReturnDocument $document): Response

@@ -57,7 +57,7 @@ class DealerReturnDocumentTest extends TestCase
         $this->assertNull($claim->subcategory);
         Queue::assertPushed(SendDealerReturnWhatsAppJob::class);
         $this->get(route('returns.pdf', $claim->token))->assertForbidden();
-        $claim->transition('approved', 'Sertakan formulir asli.', User::factory()->create());
+        $claim->transition('approved', 'Sertakan dus unit.', User::factory()->create());
         $pdf = $this->get(route('returns.pdf', $claim->token))->assertOk()->assertDownload($claim->number().'.pdf')
             ->assertHeader('Content-Type', 'application/pdf')->getContent();
         $this->assertStringStartsWith('%PDF-', $pdf);
@@ -132,7 +132,7 @@ class DealerReturnDocumentTest extends TestCase
 
     public function test_printing_requires_the_owning_session_a_matching_verified_phone_or_access_to_the_return(): void
     {
-        $claim = DealerReturn::factory()->create(['status' => DealerReturn::AWAITING_SIGNATURES]);
+        $claim = DealerReturn::factory()->create(['status' => DealerReturn::AWAITING_DEALER]);
         $print = route('returns.print', $claim->token);
         $word = route('returns.word', $claim->token);
         $this->get(route('returns.status', $claim->token))->assertDontSee([$print, $word]);

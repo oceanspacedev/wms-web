@@ -9,7 +9,6 @@ use App\Models\ServiceCenter;
 use App\Services\DealerReturnService;
 use BackedEnum;
 use Filament\Actions\Action;
-use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
@@ -82,6 +81,7 @@ class DealerReturnResource extends Resource
                         'completed' => 'success',
                         'approved', 'service' => 'info',
                         'rejected' => 'danger',
+                        'cancelled' => 'gray',
                         default => 'warning',
                     }),
                 TextColumn::make('eligibility')->label('Status kelayakan')->badge()->placeholder('Belum dinilai')
@@ -102,9 +102,11 @@ class DealerReturnResource extends Resource
                     ->options(fn (): array => DealerReturnCategory::whereNotNull('parent_id')->pluck('name', 'code')->all())
                     ->visible(fn (): bool => static::getEloquentQuery()->whereNotNull('subcategory')->exists()),
             ])
+            ->recordActionsColumnLabel('Aksi')
             ->recordActions([
                 self::returnAction('detail', 'Detail')->authorize('view')
-                    ->visible(fn (DealerReturn $record): bool => ! auth()->user()->canAny(['update', 'receive', 'inspect'], $record))
+                    ->icon(Heroicon::OutlinedEye)
+                    ->color('gray')
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Tutup'),
                 self::decisionAction(),
@@ -187,7 +189,7 @@ class DealerReturnResource extends Resource
     private static function inspectionAction(): Action
     {
         return self::withConfirmation(self::returnAction('inspect', 'Hasil pemeriksaan')->authorize('inspect'))
-            ->modalDescription('Isi dan paraf bagian H pada formulir asli. Pastikan hasil di bawah sama dengan yang tertulis di formulir.')
+            ->modalDescription('Isi hasil pemeriksaan di sini. Dealer akan menerima hasilnya melalui WhatsApp.')
             ->schema([
                 ToggleButtons::make('imei_match')->label('Apakah IMEI unit sesuai dengan faktur?')
                     ->options(['yes' => 'Sesuai', 'no' => 'Tidak sesuai'])->inline()->required()
@@ -216,44 +218,28 @@ class DealerReturnResource extends Resource
                     ->validationMessages(['required' => ':attribute wajib diisi.'])
                     ->readOnly(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
                     ->rows(2)->maxLength(1000),
-                FileUpload::make('photo')->label('Foto hasil pemeriksaan')
+                FileUpload::make('photo')->label('Foto hasil pemeriksaan (opsional)')
                     ->helperText('JPG atau PNG, maksimal 5 MB. Dealer bisa melihat foto ini di halaman status.')
                     ->visible(fn (Get $get): bool => $get('resolution') === 'unchanged')
                     ->disk('local')->visibility('private')->storeFiles(false)
-                    ->image()->acceptedFileTypes(['image/jpeg', 'image/png'])->maxSize(5120)->required()
-                    ->disabled(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
-                    ->dehydrated(),
-                FileUpload::make('final_form')->label('Formulir final gudang')
-                    ->helperText('Unggah hasil pindai PDF atau foto JPG/PNG, maksimal 5 MB. File ini akan dikirim ke WhatsApp dealer.')
-                    ->disk('local')->visibility('private')->storeFiles(false)
-                    ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png'])->maxSize(5120)->required()
-                    ->disabled(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
-                    ->dehydrated(),
-                Checkbox::make('final_confirmed')
-                    ->label('Saya sudah memeriksa nomor retur, kelengkapan bagian H, dan paraf pemeriksa pada formulir final.')
-                    ->accepted()->validationMessages(['accepted' => 'Konfirmasi bahwa formulir sudah diisi dan diparaf.'])
+                    ->image()->acceptedFileTypes(['image/jpeg', 'image/png'])->maxSize(5120)
                     ->disabled(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
                     ->dehydrated(),
             ])
             ->modalSubmitActionLabel('Simpan hasil')
             ->action(function (Action $action, ManageDealerReturns $livewire, DealerReturn $record, array $data, array $arguments, DealerReturnService $service): void {
                 $photo = $data['resolution'] === 'unchanged' ? ($data['photo'] ?? null) : null;
-                if (! (($data['final_form'] ?? null) instanceof UploadedFile)) {
-                    throw ValidationException::withMessages(['final_form' => 'Unggah formulir yang sudah diisi dan diparaf.']);
-                }
-                if ($data['resolution'] === 'unchanged' && ! ($photo instanceof UploadedFile)) {
+                if ($photo !== null && ! ($photo instanceof UploadedFile)) {
                     throw ValidationException::withMessages(['photo' => 'Unggah foto hasil pemeriksaan.']);
                 }
 
                 self::confirmDecision($action, $livewire, $arguments, [
                     'id' => $record->id, 'choice' => $data['resolution'], 'note' => $data['reason'] ?? null,
                     'photo' => $photo?->getFilename(),
-                    'final_form' => $data['final_form']->getFilename(),
                     'imei_match' => $data['imei_match'], 'findings' => $data['findings'],
                 ]);
 
                 $service->inspect($record, auth()->user(), $data['resolution'], $data['reason'] ?? null, $photo, [
-                    'final_form' => $data['final_form'], 'final_confirmed' => $data['final_confirmed'],
                     'imei_match' => $data['imei_match'], 'findings' => $data['findings'],
                 ]);
                 $livewire->pendingDecision = null;

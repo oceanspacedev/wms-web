@@ -7,7 +7,7 @@
         <p @class([
             'flex items-center gap-2 font-semibold',
             'text-emerald-700 dark:text-emerald-400' => $decision === 'completed',
-            'text-red-700 dark:text-red-400' => $decision === 'rejected',
+            'text-red-700 dark:text-red-400' => in_array($decision, ['rejected', 'cancelled'], true),
             'text-blue-700 dark:text-blue-400' => in_array($decision, ['service', 'approved'], true),
             'text-amber-800 dark:text-amber-400' => in_array($decision, ['pending', 'awaiting_inspection'], true),
         ])>
@@ -201,10 +201,10 @@
         </section>
     @endif
 
-    @if ($decision === DealerReturn::AWAITING_SIGNATURES)
-        <p class="py-3 font-medium">Menunggu dealer mengunggah foto formulir bertanda tangan dan stempel. Penerimaan unit tersedia setelah foto diunggah.</p>
-    @elseif (isset($claim->evidence['signed_form']) && $decision === 'approved')
-        <p class="py-3 font-medium">Saat unit tiba, cocokkan nomor retur, tanda tangan dealer dan sales, serta stempel pada formulir asli dengan foto.</p>
+    @if ($decision === DealerReturn::AWAITING_DEALER)
+        <p class="py-3 font-medium">Menunggu konfirmasi dealer. Barang dapat diterima setelah dealer menyetujui pengiriman.</p>
+    @elseif ($decision === 'approved')
+        <p class="py-3 font-medium">Saat unit tiba, cocokkan nomor retur dan IMEI dengan data pengajuan.</p>
     @endif
     @include('dealer-returns.evidence-gallery')
 

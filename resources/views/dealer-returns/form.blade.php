@@ -206,7 +206,7 @@
             </section>
         @endunless
         <div class="flex flex-col gap-4 pt-6 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
-            <p class="max-w-md leading-6 text-slate-600">Admin gudang akan memeriksa pengajuan Anda. Jika disetujui, Anda akan menerima formulir PDF yang sudah terisi dan tautan unggah foto melalui WhatsApp.</p>
+            <p class="max-w-md leading-6 text-slate-600">Admin gudang akan memeriksa pengajuan Anda. Jika disetujui, kami akan mengirim tautan konfirmasi pengiriman melalui WhatsApp.</p>
             <button class="w-full shrink-0 cursor-pointer rounded-md bg-amber-500 px-6 py-3 font-semibold text-slate-950 shadow-xs transition hover:bg-amber-400 disabled:opacity-60 sm:w-auto" type="submit">
                 {{ $claim ? 'Kirim revisi' : 'Kirim pengajuan' }}
             </button>
