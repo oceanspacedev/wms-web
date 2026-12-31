@@ -55,7 +55,7 @@ class LinesRelationManager extends RelationManager
                 TextColumn::make('warehouse')
                     ->label('Gudang')
                     ->weight('medium')
-                    ->description(fn (StockAllocationLine $record): string => $record->region)
+                    ->description(fn (StockAllocationLine $record): ?string => $this->ownerRecord->direct_transfer ? null : $record->region)
                     ->sortable(),
                 TextColumn::make('stock')
                     ->label('Stok')
@@ -199,6 +199,7 @@ class LinesRelationManager extends RelationManager
                     ->options(fn (): array => $this->ownerRecord->lines()->whereNotNull('brand')->where('brand', '!=', '')->distinct()->orderBy('brand')->pluck('brand', 'brand')->all()),
                 SelectFilter::make('region')
                     ->label('Region')
+                    ->hidden(fn (): bool => $this->ownerRecord->direct_transfer)
                     ->options(fn (): array => $this->distinct('region')),
                 SelectFilter::make('warehouse')
                     ->label('Gudang')

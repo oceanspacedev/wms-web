@@ -10,16 +10,22 @@ use App\Models\StockAllocationLine;
 use App\Models\StockAllocationTransfer;
 use App\Models\WarehouseMapping;
 use App\Support\ItemName;
+use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Str;
 use RuntimeException;
+use UnexpectedValueException;
 
 /**
  * Saran alokasi stok antar gudang dari data stok, penjualan & incoming per gudang × SKU. Sumbernya file DOS
- * (tab "Data") atau laporan stok ERP [XRSTOK02] + laporan penjualan yang sudah di-upload.
+ * (tab "Data") atau laporan stok ERP dengan penjualan dari Excel yang sama atau riwayat CSA.
  *
- * Per SKU: gudang yang stoknya di bawah target DOS menerima dari gudang satu region yang stoknya di atas target,
- * lalu dari gudang PUSAT. PUSAT terhubung ke semua region: mengirim ke depo mana pun dan menerima dari depo mana pun.
+ * Per SKU, mode langsung mencocokkan gudang dalam satu badan usaha. Mode regional mendahulukan
+ * gudang satu region, lalu gudang PUSAT yang terhubung ke semua region.
  * Gudang pengirim tetap menyisakan stok fisik sebesar target DOS.
  * Gudang paling kritis dilayani lebih dulu, diambil dari gudang yang paling berlebih. Kekurangan yang tidak
  * tertutup transfer menjadi rekomendasi PO.
@@ -63,13 +69,155 @@ class StockAllocationService
     public function __construct(
         private XlsxReader $reader,
         private StockReportReader $stockReport,
+        private StockAllocationWorkbook $workbook,
+        private StockAllocationRegions $regions,
     ) {}
+
+    public function deleteUpload(StockAllocation $record): bool
+    {
+        if (blank($record->upload_id)) {
+            return false;
+        }
+
+        try {
+            return DB::transaction(function () use ($record): bool {
+                $allocations = $record->uploadAllocations()->orderBy('id')->lockForUpdate()->get();
+                if (! $allocations->contains($record)) {
+                    return false;
+                }
+
+                foreach ($allocations as $allocation) {
+                    Gate::authorize('delete', $allocation);
+                }
+
+                foreach ($allocations as $allocation) {
+                    if (! $allocation->delete()) {
+                        throw new UnexpectedValueException('Upload memiliki dokumen mutasi.');
+                    }
+                }
+
+                return true;
+            });
+        } catch (UnexpectedValueException) {
+            return false;
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function previewRegions(string $path, ?int $badanUsahaId): array
+    {
+        if ($this->workbook->needsQueue($path)) {
+            return ['pending' => $this->workbook->queuePreview($path, $badanUsahaId)];
+        }
+
+        return $this->regionOptions($this->workbook->read($path, $badanUsahaId));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function pollPreview(string $key): array
+    {
+        $status = Cache::get($key.':status');
+        if (isset($status['ready'])) {
+            return $this->regionOptions($this->workbook->prepared($key));
+        }
+        if (isset($status['queued_at']) || isset($status['processing'])) {
+            return [
+                'pending' => $key,
+                'processing' => isset($status['processing']),
+                'delayed' => isset($status['queued_at']) && now()->getTimestamp() - $status['queued_at'] >= 45,
+            ];
+        }
+
+        return ['error' => $status['error'] ?? 'Waktu pemrosesan habis. Periksa antrean dan pilih ulang file Excel.'];
+    }
+
+    /**
+     * @param  array{reports: array<int, array<string, mixed>>, warnings: list<string>}  $workbook
+     * @return array<string, mixed>
+     */
+    private function regionOptions(array $workbook): array
+    {
+        if ($workbook['reports'] === []) {
+            return ['message' => 'File DOS memakai region dari tab Data.'];
+        }
+
+        return $this->regions->preview($this->warehouses($workbook['reports']));
+    }
+
+    /**
+     * @param  array<string, string|null>  $warehouseRegions
+     * @return array{allocations: list<StockAllocation>, warnings: list<string>}
+     */
+    public function importWorkbook(string $path, string $fileName, int $targetDos, int $minTransferQty, ?int $userId, bool $useBrandTargets = true, ?int $badanUsahaId = null, array $warehouseRegions = [], bool $directTransfer = false): array
+    {
+        $name = pathinfo($fileName, PATHINFO_FILENAME);
+        $key = $this->workbook->needsQueue($path) ? $this->workbook->cacheKey($path, $badanUsahaId) : null;
+        $workbook = $key === null ? $this->workbook->read($path, $badanUsahaId) : $this->workbook->prepared($key);
+        ['reports' => $reports, 'warnings' => $warnings] = $workbook;
+        if ($reports === []) {
+            $allocation = $this->store($workbook['dos'] ?? $this->read($path), [], $name, $fileName, $targetDos, $minTransferQty, $userId, $useBrandTargets, $badanUsahaId);
+            if ($key !== null) {
+                $this->workbook->forget($key);
+            }
+
+            return ['allocations' => [$allocation], 'warnings' => []];
+        }
+
+        $result = DB::transaction(function () use ($reports, $warnings, $warehouseRegions, $name, $fileName, $targetDos, $minTransferQty, $userId, $useBrandTargets, $directTransfer): array {
+            $choices = $directTransfer ? [] : array_filter($warehouseRegions, filled(...));
+            if ($choices !== []) {
+                $this->regions->save($this->warehouses($reports), $choices);
+            }
+
+            $allocations = [];
+            $uploadId = count($reports) > 1 ? (string) Str::uuid() : null;
+            foreach ($reports as $companyId => $report) {
+                try {
+                    [$rows, $sources] = $this->fromStockReport($report, $companyId, $directTransfer);
+                } catch (UnexpectedValueException $exception) {
+                    $rows = [];
+                    $sources = [
+                        'stock_date' => $report['stock_date'] ?? now()->toDateString(),
+                        'sales_sheet' => $report['sales']['sheet'] ?? null,
+                        'import_issue' => $exception->getMessage(),
+                    ];
+                }
+
+                $sources['direct_transfer'] = $directTransfer;
+                $sources['upload_id'] = $uploadId;
+                $allocations[] = $this->store($rows, $sources, $name, $fileName, $targetDos, $minTransferQty, $userId, $useBrandTargets, $companyId);
+            }
+
+            return compact('allocations', 'warnings');
+        });
+        if ($key !== null) {
+            $this->workbook->forget($key);
+        }
+
+        return $result;
+    }
 
     public function import(string $path, string $name, ?string $fileName, int $targetDos, int $minTransferQty, ?int $userId, bool $useBrandTargets = true, ?int $badanUsahaId = null): StockAllocation
     {
         $report = $this->stockReport->read($path);
         [$rows, $sources] = $report !== null ? $this->fromStockReport($report, $badanUsahaId) : [$this->read($path), []];
+        if (isset($sources['import_issue'])) {
+            throw new RuntimeException($sources['import_issue']);
+        }
 
+        return $this->store($rows, $sources, $name, $fileName, $targetDos, $minTransferQty, $userId, $useBrandTargets, $badanUsahaId);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows
+     * @param  array<string, mixed>  $sources
+     */
+    private function store(array $rows, array $sources, string $name, ?string $fileName, int $targetDos, int $minTransferQty, ?int $userId, bool $useBrandTargets, ?int $badanUsahaId): StockAllocation
+    {
         return DB::transaction(function () use ($rows, $sources, $name, $fileName, $targetDos, $minTransferQty, $userId, $useBrandTargets, $badanUsahaId): StockAllocation {
             $allocation = StockAllocation::create([
                 'name' => $name,
@@ -80,6 +228,10 @@ class StockAllocationService
                 'min_transfer_qty' => $minTransferQty,
                 'created_by' => $userId,
             ] + $sources);
+
+            if ($allocation->import_issue !== null) {
+                return $allocation;
+            }
 
             $now = now();
             foreach (array_chunk($rows, 500) as $chunk) {
@@ -193,13 +345,17 @@ class StockAllocationService
 
                 foreach ($receivers as $to) {
                     $remaining = $to->need_qty;
-                    // Pusat menerima dari depo mana pun; depo dari depo satu region dulu (lebih dekat), baru pusat
-                    $candidates = $this->isHub($to)
-                        ? $sources->reject(fn (StockAllocationLine $from): bool => $this->isHub($from))
-                        : $sources->filter(fn (StockAllocationLine $from): bool => $from->region === $to->region)
-                            ->concat($sources->filter(fn (StockAllocationLine $from): bool => $this->isHub($from)));
+                    $candidates = match (true) {
+                        $allocation->direct_transfer => $sources,
+                        $this->isHub($to) => $sources->reject(fn (StockAllocationLine $from): bool => $this->isHub($from)),
+                        default => $sources->filter(fn (StockAllocationLine $from): bool => $from->region === $to->region)
+                            ->concat($sources->filter(fn (StockAllocationLine $from): bool => $this->isHub($from))),
+                    };
 
                     foreach ($candidates as $from) {
+                        if ($from->warehouse === $to->warehouse) {
+                            continue;
+                        }
                         $qty = min($remaining, $surplus[$from->id]);
                         if ($qty < $min) {
                             continue;
@@ -495,35 +651,117 @@ class StockAllocationService
     }
 
     /**
-     * Baris alokasi dari laporan stok ERP + laku dari laporan penjualan yang sudah di-upload (Laporan Penjualan CSA).
-     * Hanya HP & tablet di gudang yang punya region di Pemetaan Gudang; stok gudang transit #HPMxxx menjadi
+     * @param  array<int, array<string, mixed>>  $reports
+     * @return array<string, array{name: string, companies: array<int, int>}>
+     */
+    private function warehouses(array $reports): array
+    {
+        $warehouses = [];
+        foreach ($reports as $companyId => $report) {
+            $sales = isset($report['sales']) || isset($report['issue']) ? null : $this->salesImportFor($report['stock_date'], $companyId);
+            $items = $this->unitSales($report, $sales);
+
+            foreach ($this->unitStock($report['rows'], $items) as $row) {
+                $code = $row['warehouse'];
+                $warehouses[$code]['companies'][$companyId] = $companyId;
+                $warehouses[$code]['name'] ??= $row['transit'] ? '' : $row['warehouse_name'];
+            }
+            foreach ($items as $item) {
+                $code = strtoupper(trim($item['kode_gudang']));
+                if ($code === '' || $code === '-') {
+                    continue;
+                }
+                $warehouses[$code]['companies'][$companyId] = $companyId;
+                if (empty($warehouses[$code]['name'])) {
+                    $warehouses[$code]['name'] = $item['nama_gudang'] ?? '';
+                }
+            }
+        }
+
+        return $warehouses;
+    }
+
+    /**
+     * @param  array<string, mixed>  $report
+     * @return Collection<int, CsaImportItem|array<string, mixed>>
+     */
+    private function unitSales(array $report, ?CsaImport $sales): Collection
+    {
+        return $sales
+            ? $sales->items()->where('is_unit', true)->where('qty', '>', 0)->get()
+            : collect($report['sales']['items'] ?? [])->where('is_unit', true)->where('qty', '>', 0);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows
+     * @param  Collection<int, CsaImportItem|array<string, mixed>>  $salesItems
+     * @return iterable<array<string, mixed>>
+     */
+    private function unitStock(array $rows, Collection $salesItems): iterable
+    {
+        $salesUnitSkus = array_fill_keys($salesItems->pluck('kode_barang')->all(), true);
+        foreach ($rows as $row) {
+            if ($row['qty'] <= 0 || (! isset($salesUnitSkus[$row['sku']]) && ! ItemName::describe($row['name'], $row['sort_code'])[2])) {
+                continue;
+            }
+
+            $row['transit'] = str_starts_with($row['warehouse'], self::TRANSIT_PREFIX);
+            if ($row['transit']) {
+                $row['warehouse'] = 'GM'.substr($row['warehouse'], strlen(self::TRANSIT_PREFIX));
+            }
+            yield $row;
+        }
+    }
+
+    /**
+     * Baris alokasi dari laporan stok ERP + penjualan di file yang sama atau laporan CSA.
+     * Hanya HP & tablet di gudang yang ikut alokasi. Stok gudang transit #HPMxxx menjadi
      * incoming depo GMxxx.
      *
-     * @param  array{stock_date: ?string, rows: list<array<string, mixed>>}  $report
+     * @param  array{stock_date: ?string, rows: list<array<string, mixed>>, issue?: string, sales?: array{sheet: string, items: list<array<string, mixed>>, period: array{?string, ?string}}}  $report
      * @return array{0: list<array<string, mixed>>, 1: array<string, mixed>} [baris, sumber data alokasi]
      */
-    private function fromStockReport(array $report, ?int $badanUsahaId = null): array
+    private function fromStockReport(array $report, ?int $badanUsahaId = null, bool $directTransfer = false): array
     {
-        $regions = WarehouseMapping::query()
-            ->where('is_active', true)
-            ->whereNotNull('region')
-            ->where('region', '!=', '')
-            ->pluck('region', 'csa_code')
-            ->mapWithKeys(fn (string $region, string $code): array => [strtoupper(trim($code)) => strtoupper(trim($region))]);
-
-        if ($regions->isEmpty()) {
-            throw new RuntimeException('Belum ada gudang yang punya region. Isi kolom Region di menu Pemetaan Gudang.');
+        if (isset($report['issue'])) {
+            throw new UnexpectedValueException($report['issue']);
+        }
+        if ($report['rows'] === []) {
+            throw new UnexpectedValueException('Tidak ada baris stok yang bisa dibaca.');
         }
 
-        $sales = $this->salesImportFor($report['stock_date'], $badanUsahaId);
+        $sources = ['stock_date' => $report['stock_date'] ?? now()->toDateString()];
+        $sales = null;
+        if (isset($report['sales'])) {
+            [$start, $end] = $report['sales']['period'];
+            if (! $start || ! $end || $start > $end) {
+                throw new UnexpectedValueException('Periksa tanggal awal dan akhir pada tab penjualan.');
+            }
 
-        if ($sales === null) {
-            throw new RuntimeException('Belum ada laporan penjualan untuk menghitung laku. Upload dulu di Laporan Penjualan CSA.');
+            $days = (int) CarbonImmutable::parse($start)->diffInDays($end) + 1;
+            $sources += ['sales_sheet' => $report['sales']['sheet'], 'sales_start' => $start, 'sales_end' => $end];
+        } else {
+            $sales = $this->salesImportFor($report['stock_date'], $badanUsahaId);
+            if ($sales === null) {
+                throw new UnexpectedValueException('Lengkapi tab penjualan atau upload Laporan Penjualan CSA untuk badan usaha ini.');
+            }
+
+            $days = $sales->periodDays() ?? 30;
+            $sources += ['sales_import_id' => $sales->id, 'sales_start' => $sales->period_start, 'sales_end' => $sales->period_end];
         }
 
-        $days = $sales->periodDays() ?? 30;
+        $mappings = WarehouseMapping::query()->get()->keyBy(fn (WarehouseMapping $mapping): string => strtoupper(trim($mapping->csa_code)));
+        $salesItems = $this->unitSales($report, $sales);
+        $regions = [];
+        foreach ($salesItems as $item) {
+            $code = strtoupper(trim($item['kode_gudang']));
+            if (! array_key_exists($code, $regions)) {
+                $regions[$code] = $this->regions->forAllocation($code, $item['nama_gudang'] ?? '', $mappings->get($code), $directTransfer);
+            }
+        }
+
         $items = [];
-        $line = function (string $warehouse, string $sku, string $name, ?string $brand) use (&$items, $regions, $days): string {
+        $line = function (string $warehouse, string $sku, string $name, ?string $brand) use (&$items, &$regions, $days): string {
             $key = $warehouse.'|'.$sku;
             $normalizedBrand = BrandDosTarget::normalizeBrand($brand) ?: null;
 
@@ -546,73 +784,62 @@ class StockAllocationService
             return $key;
         };
 
-        $salesItems = $sales->items()->where('is_unit', true)->where('qty', '>', 0)->get();
-        $salesUnitSkus = array_fill_keys($salesItems->pluck('kode_barang')->all(), true);
-
-        foreach ($report['rows'] as $row) {
-            $isUnit = ItemName::describe($row['name'], $row['sort_code'])[2] || isset($salesUnitSkus[$row['sku']]);
-
-            if ($row['qty'] <= 0 || ! $isUnit) {
-                continue;
+        foreach ($this->unitStock($report['rows'], $salesItems) as $row) {
+            $warehouse = $row['warehouse'];
+            if (! array_key_exists($warehouse, $regions)) {
+                $regions[$warehouse] = $this->regions->forAllocation($warehouse, $row['transit'] ? '' : $row['warehouse_name'], $mappings->get($warehouse), $directTransfer);
             }
-
-            $isTransit = str_starts_with($row['warehouse'], self::TRANSIT_PREFIX);
-            $warehouse = $isTransit ? 'GM'.substr($row['warehouse'], strlen(self::TRANSIT_PREFIX)) : $row['warehouse'];
-
             if (! isset($regions[$warehouse])) {
                 continue;
             }
 
             $key = $line($warehouse, $row['sku'], $row['name'], $row['brand']);
-            $items[$key][$isTransit ? 'incoming' : 'stock'] += $row['qty'];
+            $items[$key][$row['transit'] ? 'incoming' : 'stock'] += $row['qty'];
         }
 
         foreach ($salesItems as $item) {
-            $warehouse = strtoupper($item->kode_gudang);
+            $warehouse = strtoupper(trim($item['kode_gudang']));
 
             if (isset($regions[$warehouse])) {
-                $key = $line($warehouse, $item->kode_barang, $item->nama_barang, $item->brand);
-                $items[$key]['sales_qty'] += $item->qty;
+                $key = $line($warehouse, $item['kode_barang'], $item['nama_barang'], $item['brand']);
+                $items[$key]['sales_qty'] += $item['qty'];
             }
         }
 
-        $rows = array_values(array_filter($items, fn (array $item): bool => ! in_array($item['region'], self::EXCLUDED_REGIONS, true)));
+        $rows = array_values($items);
 
-        return [$rows, [
-            'stock_date' => $report['stock_date'] ?? now()->toDateString(),
-            'sales_import_id' => $sales->id,
-            'sales_start' => $sales->period_start,
-            'sales_end' => $sales->period_end,
-        ]];
+        if (! array_sum(array_column($rows, 'sales_qty'))) {
+            $codes = $salesItems->pluck('kode_gudang')->unique()->take(3)->implode(', ');
+            $sources['import_issue'] = match (true) {
+                $salesItems->isEmpty() => 'Tidak ada penjualan bersih HP atau tablet. Periksa isi laporan penjualan.',
+                $directTransfer => mb_substr("Tidak ada penjualan di gudang yang ikut alokasi. Periksa kode seperti {$codes} di Master Gudang.", 0, 255),
+                default => mb_substr("Tidak ada region penjualan yang sesuai. Periksa Pemetaan Gudang untuk kode seperti {$codes}.", 0, 255),
+            };
+
+            return [[], $sources];
+        }
+
+        return [$rows, $sources];
     }
 
     /**
      * Laporan penjualan terbaru yang periodenya berakhir sebelum/pada tanggal stok (kalau tidak ada, yang terbaru).
-     * Jika badan usaha dipilih, prioritaskan laporan penjualan milik badan usaha tersebut.
+     * Item CSA direkap per laporan, jadi laporan campuran tidak aman dipakai untuk satu badan usaha.
      */
     private function salesImportFor(?string $stockDate, ?int $badanUsahaId = null): ?CsaImport
     {
-        $baseQuery = fn (bool $filterCompany = false) => CsaImport::query()
+        $query = CsaImport::query()
             ->where('status', 'completed')
             ->where('report_type', CsaImport::REPORT_SALES)
             ->whereHas('items', fn ($items) => $items->where('is_unit', true))
-            ->when(
-                $filterCompany && $badanUsahaId !== null,
-                fn ($query) => $query->whereHas('shipments', fn ($shipments) => $shipments->where('badan_usaha_id', $badanUsahaId)),
-            )
+            ->when($badanUsahaId !== null, fn (Builder $query): Builder => $query
+                ->whereHas('shipments', fn (Builder $shipments): Builder => $shipments->where('badan_usaha_id', $badanUsahaId))
+                ->whereDoesntHave('shipments', fn (Builder $shipments): Builder => $shipments
+                    ->where('badan_usaha_id', '!=', $badanUsahaId)->orWhereNull('badan_usaha_id')))
             ->orderByDesc('period_end')
             ->orderByDesc('id');
 
-        if ($badanUsahaId !== null) {
-            $forCompany = ($stockDate !== null ? $baseQuery(true)->whereDate('period_end', '<=', $stockDate)->first() : null)
-                ?? $baseQuery(true)->first();
-
-            if ($forCompany !== null) {
-                return $forCompany;
-            }
-        }
-
-        return ($stockDate !== null ? $baseQuery()->whereDate('period_end', '<=', $stockDate)->first() : null) ?? $baseQuery()->first();
+        return ($stockDate !== null ? (clone $query)->whereDate('period_end', '<=', $stockDate)->first() : null) ?? $query->first();
     }
 
     /**

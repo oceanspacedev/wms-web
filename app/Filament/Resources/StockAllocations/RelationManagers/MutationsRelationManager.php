@@ -62,7 +62,7 @@ class MutationsRelationManager extends RelationManager
                 TextColumn::make('number')
                     ->label('Nomor dokumen')
                     ->weight('medium')
-                    ->description(fn (StockMutation $record): ?string => $record->region)
+                    ->description(fn (StockMutation $record): ?string => $this->ownerRecord->direct_transfer ? null : $record->region)
                     ->searchable(['number', 'from_warehouse', 'to_warehouse']),
                 ViewColumn::make('route')
                     ->label('Rute transfer')

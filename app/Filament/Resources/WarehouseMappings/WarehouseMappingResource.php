@@ -62,7 +62,7 @@ class WarehouseMappingResource extends Resource
                     ->label('Region Alokasi Stok')
                     ->placeholder('Contoh: JAWA BARAT')
                     ->datalist(fn (): array => WarehouseMapping::query()->whereNotNull('region')->distinct()->orderBy('region')->pluck('region')->all())
-                    ->helperText('Gudang satu region saling kirim stok; PUSAT bisa kirim ke dan terima dari semua region. Kosongkan kalau gudang tidak ikut (online, retur, sales).')
+                    ->helperText('Boleh kosong untuk alokasi langsung antar gudang. Isi RETUR atau OTHER untuk mengecualikan gudang. Dalam mode per region, PUSAT terhubung ke semua region.')
                     ->dehydrateStateUsing(fn (?string $state): ?string => filled($state) ? strtoupper(trim($state)) : null)
                     ->maxLength(50)
                     ->columnSpanFull(),

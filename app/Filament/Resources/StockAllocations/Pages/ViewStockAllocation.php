@@ -58,6 +58,10 @@ class ViewStockAllocation extends ViewRecord
     {
         $record = $this->record;
 
+        if ($record->import_issue !== null) {
+            return new HtmlString(e($record->badanUsaha?->nama.' · Menunggu data · '.$record->import_issue.' Upload ulang setelah diperbaiki.'));
+        }
+
         $hasCustomBrandTargets = (bool) ($record->use_brand_targets ?? false)
             && $record->lines()->whereNotNull('target_dos')->where('target_dos', '!=', $record->target_dos)->exists();
 
@@ -66,9 +70,10 @@ class ViewStockAllocation extends ViewRecord
             'stockDate' => $record->usesStockReport() ? 'stok '.$record->stock_date->format('d/m/Y') : $record->created_at?->format('d/m/Y H:i'),
             'salesPeriod' => $record->sales_start && $record->sales_end
                 ? 'laku '.$record->sales_start->format('d/m').'–'.$record->sales_end->format('d/m/Y').' ('.((int) $record->sales_start->diffInDays($record->sales_end) + 1).' hari)'
-                : null,
-            'scope' => $record->warehouse_count.' gudang · '.$record->sku_count.' SKU · '
-                .($hasCustomBrandTargets ? 'target DOS per brand' : 'target stok cukup '.$record->target_dos.' hari'),
+                : ($record->sales_import_id ? 'periode CSA tidak tercantum · asumsi 30 hari' : null),
+            'scope' => ($record->sales_sheet ? 'Tab '.$record->sales_sheet : $record->salesSource()).' · '.$record->warehouse_count.' gudang · '.$record->sku_count.' SKU · '
+                .($hasCustomBrandTargets ? 'target DOS per brand' : 'target stok cukup '.$record->target_dos.' hari')
+                .($record->direct_transfer ? ' · Langsung antar gudang' : ''),
         ]);
     }
 
@@ -79,6 +84,9 @@ class ViewStockAllocation extends ViewRecord
     {
         return [
             StockAllocationResource::getUrl() => 'Alokasi Stok',
+            ...($this->record->upload_id ? [
+                StockAllocationResource::getUrl('upload', ['uploadId' => $this->record->upload_id]) => 'Semua badan usaha',
+            ] : []),
             'Detail',
         ];
     }
@@ -147,7 +155,7 @@ class ViewStockAllocation extends ViewRecord
                 Action::make('recalculate')
                     ->label('Hitung Ulang')
                     ->icon('heroicon-o-arrow-path')
-                    ->visible(fn (): bool => (auth()->user()?->can('update', $this->record) ?? false) && ! $this->record->mutations()->exists())
+                    ->visible(fn (): bool => ! $this->record->import_issue && (auth()->user()?->can('update', $this->record) ?? false) && ! $this->record->mutations()->exists())
                     ->modalHeading('Hitung Ulang Alokasi')
                     ->modalDescription('Saran transfer dihitung ulang dari data yang sama. Persetujuan sebelumnya ikut direset.')
                     ->modalWidth(Width::Medium)
@@ -224,9 +232,10 @@ class ViewStockAllocation extends ViewRecord
         $target = $record->target_dos;
 
         $sources = $record->usesStockReport()
-            ? 'Stok dari laporan stok ERP per '.$record->stock_date->format('d/m/Y').'. Laku dari laporan penjualan '
+            ? 'Stok dari laporan stok ERP per '.$record->stock_date->format('d/m/Y').'. Laku dari '.$record->salesSource().' '
                 .($record->sales_start && $record->sales_end ? $record->sales_start->format('d/m/Y').' – '.$record->sales_end->format('d/m/Y') : 'terakhir')
-                .'. Barang di gudang transit (#HPM…) dihitung sebagai incoming depo tujuannya. Hanya HP &amp; tablet di gudang yang punya region di Pemetaan Gudang.'
+                .'. Barang di gudang transit (#HPM…) dihitung sebagai incoming depo tujuannya. '
+                .($record->direct_transfer ? 'HP &amp; tablet dihitung berdasarkan kode gudang tanpa syarat region.' : 'Hanya HP &amp; tablet di gudang yang punya region di Pemetaan Gudang.')
             : 'Stok, laku 30 hari, dan incoming dari file DOS yang di-upload.';
 
         $targetNote = ($record->use_brand_targets ?? false)
@@ -240,7 +249,9 @@ class ViewStockAllocation extends ViewRecord
             '<b>DOS</b> = stok ÷ laku per hari, artinya stok cukup untuk berapa hari. ≤ 7 hari KRITIS, di bawah target KURANG TARGET, memenuhi target AMAN, lebih dari target BERLEBIH.',
             '<b>Kebutuhan</b> gudang = target DOS × laku per hari − stok − incoming.',
             '<b>Bisa dikirim</b> = stok fisik − target DOS × laku per hari. Incoming tidak dihitung supaya gudang pengirim tidak kosong kalau barang di jalan terlambat. Barang yang tidak laku di suatu gudang bisa dikirim semuanya.',
-            '<b>Urutan.</b> Gudang paling kritis dilayani lebih dulu, diambil dari gudang paling berlebih di region yang sama, lalu dari gudang PUSAT. PUSAT terhubung ke semua region: bisa mengirim ke depo mana pun dan menerima dari depo mana pun kalau stoknya sendiri kurang.',
+            $record->direct_transfer
+                ? '<b>Langsung antar gudang.</b> Gudang paling kritis dilayani lebih dulu dari gudang yang punya stok berlebih untuk SKU yang sama dalam satu badan usaha. Transfer boleh lintas region.'
+                : '<b>Urutan.</b> Gudang paling kritis dilayani lebih dulu dari gudang yang berlebih di region yang sama, lalu dari gudang PUSAT. PUSAT bisa mengirim ke dan menerima dari semua region.',
             '<b>Minimal</b> '.$record->min_transfer_qty.' unit per saran. Kekurangan yang tidak tertutup transfer menjadi <b>Sisa PO</b>.',
         ];
 

@@ -8,6 +8,7 @@ use App\Support\ItemName;
 use DateTimeImmutable;
 use Exception;
 use Illuminate\Support\Facades\DB;
+use UnexpectedValueException;
 
 class CsaExcelParserService
 {
@@ -167,15 +168,7 @@ class CsaExcelParserService
                     }
                 }
 
-                // "Tanggal : 01/10/2026 sd 27/10/2026" atau "Tanggal : 1-Dec-26   sd 13-Dec-26"
-                if (preg_match('/^Tanggal\s*:\s*([^\s]+)\s+(?:sd|s\/d|-)\s+([^\s]+)/i', $title, $match) === 1) {
-                    $start = $this->parsePeriodDate($match[1]);
-                    $end = $this->parsePeriodDate($match[2]);
-
-                    if ($start !== null && $end !== null) {
-                        $period = [$start, $end];
-                    }
-                }
+                $period = $this->salesPeriod($title) ?? $period;
 
                 continue;
             }
@@ -190,6 +183,52 @@ class CsaExcelParserService
         }
 
         return $this->finalize($groupedShipments, $rawRowCount) + ['items' => array_values($items), 'period' => $period];
+    }
+
+    /**
+     * @return array{string, string}|null
+     */
+    private function salesPeriod(string $title): ?array
+    {
+        if (preg_match('/^Tanggal\s*:\s*([^\s]+)\s+(?:sd|s\/d|-)\s+([^\s]+)/i', $title, $match) !== 1) {
+            return null;
+        }
+
+        $start = $this->parsePeriodDate($match[1]);
+        $end = $this->parsePeriodDate($match[2]);
+
+        return $start && $end ? [$start, $end] : null;
+    }
+
+    /**
+     * Hanya rekap barang, tanpa membuat pengiriman atau mengubah riwayat impor CSA.
+     *
+     * @param  array<int, string>  $strings
+     * @return array{items: list<array<string, mixed>>, period: array{?string, ?string}}
+     */
+    public function allocationSales(string $path, string $sheet, array $strings): array
+    {
+        $items = [];
+        $period = [null, null];
+        $map = null;
+
+        foreach ($this->reader->iterateRows($path, $sheet, $strings) as $cells) {
+            if ($map === null) {
+                if ($this->isAllocationSalesHeader($cells)) {
+                    $map = $this->buildHeaderMap($cells, itemsOnly: true);
+                } else {
+                    $period = $this->salesPeriod(trim($cells['A'] ?? '')) ?? $period;
+                }
+
+                continue;
+            }
+
+            if (is_numeric($this->cell($cells, $map, 'qty')) && $this->cell($cells, $map, 'kode_barang') !== '') {
+                $this->accumulateSalesItem($cells, $map, $items, itemsOnly: true);
+            }
+        }
+
+        return ['items' => array_values($items), 'period' => $period];
     }
 
     protected function parsePeriodDate(string $value): ?string
@@ -283,6 +322,15 @@ class CsaExcelParserService
     /**
      * @param  array<string, string>  $cells
      */
+    public function isAllocationSalesHeader(array $cells): bool
+    {
+        return $this->isSalesHeader($cells)
+            || array_diff(['kode gudang', 'kode barang', 'nama barang', 'qty'], $this->labels($cells)) === [];
+    }
+
+    /**
+     * @param  array<string, string>  $cells
+     */
     protected function isSalesHeader(array $cells): bool
     {
         $text = strtolower(implode(' ', $cells));
@@ -305,7 +353,7 @@ class CsaExcelParserService
      * @param  array<string, string>  $headerCells
      * @return array<string, string>
      */
-    protected function buildHeaderMap(array $headerCells): array
+    protected function buildHeaderMap(array $headerCells, bool $itemsOnly = false): array
     {
         $labels = $this->labels($headerCells);
         $gudangColumn = $this->findColumn($labels, ['gudang'], true)
@@ -337,9 +385,13 @@ class CsaExcelParserService
             'nominal' => $this->findColumn($labels, ['jumlah'], true),
         ];
 
-        foreach (['no_sj', 'qty', 'nominal', 'customer'] as $required) {
+        $requiredFields = $itemsOnly
+            ? ['kode_gudang', 'kode_barang', 'nama_barang', 'qty']
+            : ['no_sj', 'qty', 'nominal', 'customer'];
+
+        foreach ($requiredFields as $required) {
             if ($map[$required] === null) {
-                throw new Exception("Kolom {$required} tidak ditemukan pada laporan penjualan CSA");
+                throw new UnexpectedValueException("Kolom {$required} tidak ditemukan pada laporan penjualan CSA");
             }
         }
 
@@ -555,7 +607,7 @@ class CsaExcelParserService
      * @param  array<string, string>  $map
      * @param  array<string, array<string, mixed>>  $items
      */
-    protected function accumulateSalesItem(array $cells, array $map, array &$items, ?string $badanUsaha = null): void
+    protected function accumulateSalesItem(array $cells, array $map, array &$items, ?string $badanUsaha = null, bool $itemsOnly = false): void
     {
         $kodeBarang = $this->cell($cells, $map, 'kode_barang');
         $namaBarang = $this->cell($cells, $map, 'nama_barang');
@@ -572,7 +624,7 @@ class CsaExcelParserService
 
             $items[$key] = [
                 'kode_gudang' => $kodeGudang !== '' ? $kodeGudang : '-',
-                'nama_gudang' => $this->namaGudang($cells, $map, $badanUsaha) ?: null,
+                'nama_gudang' => $itemsOnly ? $this->cell($cells, $map, 'nama_gudang') : ($this->namaGudang($cells, $map, $badanUsaha) ?: null),
                 'kode_barang' => $kodeBarang !== '' ? $kodeBarang : '-',
                 'nama_barang' => $namaBarang !== '' ? $namaBarang : $kodeBarang,
                 'model' => $model !== '' ? $model : $kodeBarang,
@@ -754,7 +806,7 @@ class CsaExcelParserService
         return $index;
     }
 
-    protected function guessTargetSheet(string $namaGudang, string $kodeGudang): string
+    public function guessTargetSheet(string $namaGudang, string $kodeGudang): string
     {
         $clean = strtoupper($namaGudang);
 
