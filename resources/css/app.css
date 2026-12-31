@@ -275,6 +275,370 @@
     }
 }
 
+.fi-resource-stock-allocations.fi-resource-list-records-page {
+    .fi-header > div:first-child {
+        min-width: 0;
+        width: 100%;
+    }
+
+    .fi-page-header-main-ctn {
+        gap: 1rem;
+    }
+
+    .allocation-overview {
+        @apply mt-4 flex flex-wrap items-center gap-y-2 border-b border-gray-200 pb-4 text-sm text-gray-600 tabular-nums dark:border-white/10 dark:text-gray-400;
+
+        > span {
+            @apply flex flex-wrap items-baseline gap-x-2 gap-y-0.5;
+        }
+
+        > span + span {
+            @apply ms-5 border-s border-gray-200 ps-5 dark:border-white/15;
+        }
+
+        strong {
+            @apply font-semibold whitespace-nowrap text-gray-950 dark:text-gray-100;
+        }
+
+        strong + span {
+            @apply text-xs text-gray-500 dark:text-gray-400;
+        }
+    }
+
+    .fi-header-subheading:has(.allocation-overview) {
+        container-type: inline-size;
+    }
+
+    @container (width < 60rem) {
+        .allocation-overview {
+            @apply grid grid-cols-2 items-start gap-3;
+
+            > span + span {
+                @apply ms-0 border-0 ps-0;
+            }
+
+            > span {
+                @apply text-xs;
+            }
+
+            strong {
+                @apply text-sm;
+            }
+        }
+    }
+
+    .fi-ta-ctn {
+        container-type: inline-size;
+    }
+
+    .fi-ta-header-ctn {
+        align-items: end;
+        gap: 0.75rem 1rem;
+
+        > .fi-ta-filters-above-content-ctn {
+            flex: 1 1 27rem;
+            max-width: 40rem;
+            border: 0;
+            padding: 0;
+        }
+
+        > .fi-ta-header-toolbar {
+            flex: 1 1 16rem;
+            justify-content: flex-end;
+            padding-block: 0;
+        }
+    }
+
+    .fi-ta-filters {
+        display: flex;
+        flex-direction: row-reverse;
+        align-items: end;
+        gap: 1rem;
+
+        > .fi-grid {
+            flex: 1;
+            min-width: 0;
+            grid-template-columns: minmax(0, 1.3fr) minmax(10rem, 1fr);
+            gap: 0.875rem;
+        }
+
+        .fi-fo-field {
+            row-gap: 0.375rem;
+        }
+
+        .fi-fo-field-label-content {
+            @apply text-xs font-medium text-gray-600 dark:text-gray-300;
+        }
+    }
+
+    .fi-ta-filters-heading {
+        @apply sr-only;
+    }
+
+    .fi-ta-filters-header {
+        min-height: 2.375rem;
+    }
+
+    .allocation-file {
+        @apply block min-w-0 text-sm leading-5 wrap-anywhere whitespace-normal;
+    }
+
+    .fi-ta-table {
+        .fi-ta-records > .fi-ta-row {
+            border-color: var(--gray-200);
+
+            @variant dark {
+                border-color: rgb(255 255 255 / 10%);
+            }
+        }
+
+        .fi-ta-header-cell {
+            @apply text-xs font-semibold text-gray-600 dark:text-gray-300;
+        }
+
+        .fi-ta-cell-status .fi-ta-text-item {
+            @apply text-sm font-medium whitespace-nowrap text-gray-700 dark:text-gray-300;
+        }
+
+        .fi-ta-cell-status .fi-icon {
+            @apply size-4 text-gray-500 dark:text-gray-400;
+        }
+
+        .fi-ta-cell-company .fi-ta-text-description {
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+
+        .fi-ta-actions .fi-link {
+            @apply text-sm font-medium whitespace-nowrap;
+        }
+    }
+
+    @container (width >= 54rem) {
+        .fi-ta-table {
+            .fi-ta-cell-name {
+                min-width: 13rem;
+                max-width: 24rem;
+                width: 30%;
+            }
+
+            .fi-ta-cell-company {
+                min-width: 10rem;
+                max-width: 20rem;
+            }
+
+            .fi-ta-cell-company .fi-ta-text-item {
+                line-height: 1.25rem;
+            }
+
+            .fi-ta-cell-company .fi-ta-text-description {
+                @apply line-clamp-2;
+            }
+
+            .fi-ta-cell-sales-source {
+                min-width: 8.5rem;
+            }
+
+            .fi-ta-cell-transfer-qty .fi-ta-text-description {
+                white-space: normal;
+                line-height: 1.125rem;
+            }
+
+            .allocation-file, .fi-ta-cell .fi-ta-text:not(.fi-inline) {
+                padding: 0.75rem 0.875rem;
+            }
+
+            .fi-ta-cell .fi-ta-text:not(.fi-inline) {
+                gap: 0.25rem;
+            }
+
+            .fi-ta-row:has(.fi-ta-cell-transfer-qty .fi-ta-text-description) :is(.fi-ta-cell-po-qty-before, .fi-ta-cell-po-qty-after) .fi-ta-text:not(.fi-ta-text-has-descriptions) {
+                padding-block-end: 2rem;
+            }
+
+            .fi-ta-header-cell {
+                padding: 0.75rem 0.875rem;
+            }
+
+            .fi-ta-header-cell.fi-align-end .fi-ta-header-cell-sort-btn {
+                flex-direction: row-reverse;
+                justify-content: flex-start;
+            }
+
+            .fi-ta-cell:has(> .fi-ta-actions), .fi-ta-header-cell:last-child {
+                padding-inline-end: 1.25rem;
+            }
+        }
+    }
+
+    @container (width < 76rem) {
+        .fi-ta-table {
+            .fi-ta-cell-name {
+                min-width: 11rem;
+                width: 25%;
+            }
+
+            .allocation-file, .fi-ta-cell .fi-ta-text:not(.fi-inline), .fi-ta-header-cell {
+                padding-inline: 0.5rem;
+            }
+        }
+    }
+
+    @container (54rem <= width < 68rem) or (width < 22rem) {
+        .fi-ta-actions .fi-link-label {
+            @apply sr-only;
+        }
+
+        .fi-ta-actions .fi-link {
+            @apply grid size-8 place-items-center rounded-md bg-gray-50 dark:bg-white/5;
+        }
+    }
+
+    @container (width < 49rem) {
+        .fi-ta-header-toolbar > .fi-ta-actions {
+            min-height: 0;
+        }
+
+        .fi-ta-header-ctn > .fi-ta-filters-above-content-ctn {
+            flex-basis: 100%;
+            max-width: none;
+        }
+
+        .fi-ta-header-toolbar > :has(> .fi-ta-search-field) {
+            width: 100%;
+        }
+
+        .fi-ta-search-field {
+            flex: 1;
+        }
+    }
+
+    @container (width < 35rem) {
+        .fi-ta-filters {
+            gap: 0.5rem;
+
+            > .fi-grid {
+                grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+                gap: 0.5rem;
+            }
+        }
+
+        .fi-ta-filters-header .fi-link-label {
+            @apply sr-only;
+        }
+    }
+
+    @container (width < 54rem) {
+        .fi-ta-table.fi-ta-table-stacked-on-mobile {
+            &, > thead, > tbody, > thead > .fi-ta-table-stacked-header-row {
+                display: block;
+                width: 100%;
+                white-space: normal;
+            }
+
+            > thead > tr:not(.fi-ta-table-stacked-header-row) {
+                display: none;
+            }
+
+            > tbody > tr > .fi-ta-cell {
+                width: auto;
+                min-width: 0;
+                max-width: none;
+            }
+
+            .fi-ta-cell-content {
+                min-width: 0;
+                white-space: normal;
+            }
+        }
+
+        .fi-ta-table > tbody > tr.fi-ta-row {
+            position: relative;
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.75rem 0.375rem;
+            padding: 1rem;
+
+            > .fi-ta-cell:not(.fi-ta-selection-cell) {
+                grid-column: 1 / -1;
+                padding: 0;
+                display: block;
+                min-width: 0;
+            }
+
+            > :is(.fi-ta-cell-transfer-qty, .fi-ta-cell-po-qty-before, .fi-ta-cell-po-qty-after):not(.fi-ta-selection-cell) {
+                grid-column: span 1;
+                text-align: left;
+            }
+
+            .fi-ta-cell-label {
+                @apply block p-0 text-xs font-medium text-gray-500 dark:text-gray-400;
+            }
+
+            .fi-ta-cell :is(.fi-ta-text, .allocation-file) {
+                padding: 0;
+                align-items: start;
+                text-align: left;
+            }
+
+            :is(.fi-ta-cell-name, .fi-ta-cell-company, .fi-ta-cell-status) .fi-ta-cell-label {
+                display: none;
+            }
+
+            .fi-ta-cell-name, .fi-ta-cell-company {
+                padding-inline-end: 1.5rem !important;
+            }
+
+            > .fi-ta-selection-cell {
+                position: absolute;
+                top: 0.75rem;
+                inset-inline-end: 0.875rem;
+                padding: 0;
+            }
+
+            > .fi-ta-cell-status:not(.fi-ta-selection-cell) {
+                grid-column: 1 / 3;
+                grid-row: 4;
+                align-self: center;
+            }
+
+            > .fi-ta-cell:has(> .fi-ta-actions):not(.fi-ta-selection-cell) {
+                grid-column: 2 / 4;
+                grid-row: 4;
+                justify-self: end;
+            }
+
+            .fi-ta-cell-transfer-qty .fi-ta-text-description {
+                display: none;
+            }
+        }
+    }
+
+    @container (35rem <= width < 54rem) {
+        .fi-ta-table > tbody > tr.fi-ta-row {
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+
+            > :is(.fi-ta-cell-name, .fi-ta-cell-company, .fi-ta-cell-sales-source):not(.fi-ta-selection-cell) {
+                grid-column: span 3;
+                padding-inline-end: 1.5rem;
+            }
+
+            > :is(.fi-ta-cell-transfer-qty, .fi-ta-cell-po-qty-before, .fi-ta-cell-po-qty-after):not(.fi-ta-selection-cell) {
+                grid-column: span 2;
+            }
+
+            > .fi-ta-cell-status:not(.fi-ta-selection-cell) {
+                grid-row: 3;
+            }
+
+            > .fi-ta-cell:has(> .fi-ta-actions):not(.fi-ta-selection-cell) {
+                grid-column: 4 / -1;
+                grid-row: 3;
+            }
+        }
+    }
+}
+
 .fi-resource-dealer-returns .fi-ta-table {
     .fi-ta-header-cell.fi-align-end:last-child {
         text-align: start;

@@ -13,6 +13,7 @@ class ExportAllocationAction
     {
         return Action::make('export')
             ->label('Export Excel')
+            ->hidden(fn (StockAllocation $record): bool => $record->import_issue !== null)
             ->icon('heroicon-o-arrow-down-tray')
             ->action(fn (StockAllocation $record): StreamedResponse => app(StockAllocationExporter::class)->download($record));
     }

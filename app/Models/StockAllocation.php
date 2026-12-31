@@ -16,14 +16,18 @@ class StockAllocation extends Model
      */
     protected $fillable = [
         'name',
+        'upload_id',
         'badan_usaha_id',
         'file_name',
         'stock_date',
         'sales_import_id',
+        'sales_sheet',
+        'import_issue',
         'sales_start',
         'sales_end',
         'target_dos',
         'use_brand_targets',
+        'direct_transfer',
         'min_transfer_qty',
         'warehouse_count',
         'sku_count',
@@ -51,6 +55,7 @@ class StockAllocation extends Model
             'sales_end' => 'date',
             'target_dos' => 'integer',
             'use_brand_targets' => 'boolean',
+            'direct_transfer' => 'boolean',
             'min_transfer_qty' => 'integer',
             'warehouse_count' => 'integer',
             'sku_count' => 'integer',
@@ -59,6 +64,12 @@ class StockAllocation extends Model
             'po_qty_before' => 'integer',
             'po_qty_after' => 'integer',
         ];
+    }
+
+    /** @return HasMany<StockAllocation, $this> */
+    public function uploadAllocations(): HasMany
+    {
+        return $this->hasMany(self::class, 'upload_id', 'upload_id');
     }
 
     /**
@@ -111,9 +122,16 @@ class StockAllocation extends Model
         return $this->belongsTo(CsaImport::class, 'sales_import_id');
     }
 
-    /**
-     * Dihitung dari laporan stok ERP + laporan penjualan WMS (bukan file DOS olahan).
-     */
+    public function salesSource(): string
+    {
+        return match (true) {
+            $this->sales_sheet !== null => 'Excel gabungan',
+            ! $this->usesStockReport() => 'File DOS',
+            $this->import_issue !== null && $this->sales_import_id === null => 'Belum tersedia',
+            default => 'Penjualan CSA',
+        };
+    }
+
     public function usesStockReport(): bool
     {
         return $this->stock_date !== null;
