@@ -48,6 +48,15 @@ class StockReportReader
             return null;
         }
 
+        return $this->readSheet($path, $sheet, $strings);
+    }
+
+    /**
+     * @param  array<int, string>  $strings
+     * @return array{stock_date: ?string, rows: list<array<string, mixed>>}|null
+     */
+    public function readSheet(string $path, string $sheet, array $strings): ?array
+    {
         $map = null;
         $stockDate = null;
         $rows = [];
@@ -108,7 +117,7 @@ class StockReportReader
      * @param  array<string, string>  $cells
      * @return array<string, string>|null
      */
-    private function headerMap(array $cells): ?array
+    public function headerMap(array $cells): ?array
     {
         $map = [];
 

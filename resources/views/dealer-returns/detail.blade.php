@@ -1,4 +1,5 @@
 @use('App\Models\DealerReturn')
+@use('App\Support\DealerReturnForm')
 @php($decision = $claim->reviewStatus())
 
 <div class="return-overview divide-y divide-gray-200 text-sm wrap-anywhere text-gray-950 dark:divide-white/10 dark:text-white">
@@ -6,15 +7,22 @@
         <p @class([
             'flex items-center gap-2 font-semibold',
             'text-emerald-700 dark:text-emerald-400' => $decision === 'completed',
-            'text-red-700 dark:text-red-400' => $decision === 'rejected',
+            'text-red-700 dark:text-red-400' => in_array($decision, ['rejected', 'cancelled'], true),
             'text-blue-700 dark:text-blue-400' => in_array($decision, ['service', 'approved'], true),
             'text-amber-800 dark:text-amber-400' => in_array($decision, ['pending', 'awaiting_inspection'], true),
         ])>
             <span aria-hidden="true" class="size-2 rounded-full bg-current"></span>
             {{ $claim->adminStatusLabel() }}
         </p>
-        <a href="{{ route('returns.status', $claim->token) }}" target="_blank" rel="noopener"
-           class="font-medium text-blue-700 hover:underline dark:text-blue-400">Lihat status dealer</a>
+        <div class="flex flex-wrap gap-4 font-medium text-blue-700 dark:text-blue-400">
+            @if (isset($claim->evidence['final_form']))
+                <a href="{{ route('returns.final-form', $claim->token) }}" class="hover:underline">Unduh formulir final</a>
+            @endif
+            <a href="{{ route('returns.pdf', $claim->token) }}" class="hover:underline">Unduh PDF</a>
+            <a href="{{ route('returns.print', $claim->token) }}" target="_blank" rel="noopener" class="hover:underline">Cetak formulir</a>
+            <a href="{{ route('returns.word', $claim->token) }}" class="hover:underline">Unduh Word</a>
+            <a href="{{ route('returns.status', $claim->token) }}" target="_blank" rel="noopener" class="hover:underline">Lihat status dealer</a>
+        </div>
     </div>
 
     @if ($claim->service_center)
@@ -25,6 +33,32 @@
                 <p class="mt-1 whitespace-pre-line">{{ $claim->service_center['address'] }}</p>
                 <p class="mt-1">WhatsApp +{{ $claim->service_center['whatsapp'] }}</p>
             </div>
+        </section>
+    @endif
+
+    @if ($decision === 'awaiting_inspection' || $claim->inspectionDetails())
+        <section>
+            <h3>Pemeriksaan gudang</h3>
+            <dl>
+                <div>
+                    <dt>Barang diterima</dt>
+                    <dd>{{ collect($claim->history)->firstWhere('status', 'awaiting_inspection')['at'] ?? 'Belum tercatat' }}</dd>
+                </div>
+                <div>
+                    <dt>Pemeriksa</dt>
+                    <dd>{{ $decision === 'awaiting_inspection' ? auth()->user()->name : (last($claim->history)['by'] ?? '—') }}</dd>
+                </div>
+                @if ($inspection = $claim->inspectionDetails())
+                    <div>
+                        <dt>IMEI unit dan faktur</dt>
+                        <dd>{{ $inspection['imei_match'] === 'yes' ? 'Sesuai' : 'Tidak sesuai' }}</dd>
+                    </div>
+                    <div>
+                        <dt>Hasil pengecekan</dt>
+                        <dd>{{ $inspection['findings'] }}</dd>
+                    </div>
+                @endif
+            </dl>
         </section>
     @endif
 
@@ -73,6 +107,22 @@
                 <dt>No. telepon</dt>
                 <dd>{{ $claim->phone }}</dd>
             </div>
+            @foreach (DealerReturnForm::DEALER as $key => $label)
+                @isset($claim->additional_data[$key])
+                    <div>
+                        <dt>{{ $claim->form_fields[$key]['label'] ?? $label }}{{ $key === 'reported_dealer_code' ? ' (isian dealer)' : '' }}</dt>
+                        <dd>{{ $claim->additional_data[$key] }}</dd>
+                    </div>
+                @endisset
+            @endforeach
+            @foreach ($claim->additional_data ?? [] as $key => $value)
+                @if (str_starts_with($key, 'extra_') && ($claim->form_fields[$key]['group'] ?? null) === 'dealer')
+                    <div>
+                        <dt>{{ $claim->form_fields[$key]['label'] ?? $key }}</dt>
+                        <dd>{{ is_array($value) ? implode(', ', $value) : ($value ?? '—') }}</dd>
+                    </div>
+                @endif
+            @endforeach
         </dl>
     </section>
 
@@ -107,10 +157,11 @@
                     <dd>{{ $claim->sold_at->format('d/m/Y') }}</dd>
                 </div>
             @endif
-            @foreach ($claim->additional_data ?? [] as $key => $value)
+            @foreach (array_diff_key($claim->additional_data ?? [], DealerReturnForm::DEALER, DealerReturnForm::CONDITION) as $key => $value)
+                @continue(str_starts_with($key, 'extra_') && in_array($claim->form_fields[$key]['group'] ?? null, ['dealer', 'condition'], true))
                 <div>
-                    <dt>{{ $claim->form_fields[$key]['label'] }}</dt>
-                    <dd>{{ $value ?? '—' }}</dd>
+                    <dt>{{ $claim->form_fields[$key]['label'] ?? DealerReturnForm::UNIT[$key] ?? $key }}</dt>
+                    <dd>{{ is_array($value) ? implode(', ', $value) : ($value ?? '—') }}</dd>
                 </div>
             @endforeach
         </dl>
@@ -119,11 +170,42 @@
     <section>
         <h3>{{ $claim->complaint ? 'Keluhan' : 'Kategori' }}</h3>
         <div>
-            <p class="font-medium">{{ $claim->categoryLabel() }}</p>
+            @if ($claim->category)
+                <p class="font-medium">{{ $claim->categoryLabel() }}</p>
+            @endif
             <p class="mt-1 leading-relaxed whitespace-pre-line text-gray-700 dark:text-gray-300">{{ $claim->complaint }}</p>
         </div>
     </section>
 
+    @if (isset($claim->additional_data['declaration']))
+        <section>
+            <h3>Kondisi dan permintaan dealer</h3>
+            <dl>
+                @foreach (DealerReturnForm::CONDITION as $key => $label)
+                    @isset($claim->additional_data[$key])
+                        <div>
+                            <dt>{{ $claim->form_fields[$key]['label'] ?? $label }}</dt>
+                            <dd>{{ implode(', ', (array) $claim->additional_data[$key]) }}</dd>
+                        </div>
+                    @endisset
+                @endforeach
+                @foreach ($claim->additional_data ?? [] as $key => $value)
+                    @if (str_starts_with($key, 'extra_') && ($claim->form_fields[$key]['group'] ?? null) === 'condition')
+                        <div>
+                            <dt>{{ $claim->form_fields[$key]['label'] ?? $key }}</dt>
+                            <dd>{{ is_array($value) ? implode(', ', $value) : ($value ?? '—') }}</dd>
+                        </div>
+                    @endif
+                @endforeach
+            </dl>
+        </section>
+    @endif
+
+    @if ($decision === DealerReturn::AWAITING_DEALER)
+        <p class="py-3 font-medium">Menunggu konfirmasi dealer. Barang dapat diterima setelah dealer menyetujui pengiriman.</p>
+    @elseif ($decision === 'approved')
+        <p class="py-3 font-medium">Saat unit tiba, cocokkan nomor retur dan IMEI dengan data pengajuan.</p>
+    @endif
     @include('dealer-returns.evidence-gallery')
 
     <section>

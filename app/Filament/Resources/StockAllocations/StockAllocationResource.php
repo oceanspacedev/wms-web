@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\StockAllocations;
 
 use App\Filament\Resources\StockAllocations\Pages\ListStockAllocations;
+use App\Filament\Resources\StockAllocations\Pages\ListUploadAllocations;
 use App\Filament\Resources\StockAllocations\Pages\ViewStockAllocation;
 use App\Filament\Resources\StockAllocations\RelationManagers\LinesRelationManager;
 use App\Filament\Resources\StockAllocations\RelationManagers\MutationsRelationManager;
@@ -50,6 +51,7 @@ class StockAllocationResource extends Resource
     {
         return [
             'index' => ListStockAllocations::route('/'),
+            'upload' => ListUploadAllocations::route('/upload/{uploadId}'),
             'view' => ViewStockAllocation::route('/{record}'),
         ];
     }

@@ -47,7 +47,9 @@ class WhatsAppNotificationService
             return;
         }
 
-        if (! $this->gateway->send($target, $this->messages->dealerReturnReviewedMessage($claim, $status, $note))) {
+        $message = $this->messages->dealerReturnReviewedMessage($claim, $status, $note);
+
+        if (! $this->gateway->send($target, $message)) {
             throw new RuntimeException('Gagal mengirim notifikasi status retur ke WhatsApp.');
         }
     }

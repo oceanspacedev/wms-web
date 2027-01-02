@@ -52,51 +52,66 @@ class DealerReturnResource extends Resource
             ->columns([
                 TextColumn::make('id')->label('No. retur')->formatStateUsing(fn (DealerReturn $record): string => $record->number())
                     ->description(fn (DealerReturn $record): string => $record->created_at->format('d M Y H:i'))->sortable(),
-                TextColumn::make('dealer')->label('Dealer')->searchable(['dealer', 'dealer_code'])->description(fn (DealerReturn $record): string => $record->depo_name ?? 'Form umum'),
+                TextColumn::make('dealer')->label('Dealer')->wrap()
+                    ->searchable(['dealer', 'dealer_code', 'additional_data.reported_dealer_code', 'additional_data.city'])
+                    ->description(fn (DealerReturn $record): string => implode(' · ', array_filter([
+                        $record->dealer_code ?? $record->additional_data['reported_dealer_code'] ?? null,
+                        $record->additional_data['city'] ?? $record->depo_name,
+                    ])) ?: 'Form umum'),
                 TextColumn::make('pic')->label('Nama PIC')->wrap()
                     ->description(fn (DealerReturn $record): string => $record->localPhone())
                     ->searchable(query: fn (Builder $query, string $search): Builder => $query
                         ->where('pic', 'like', "%{$search}%")
                         ->orWhere(fn (Builder $query): Builder => $query->forPhone($search))),
-                TextColumn::make('product')->label('Produk')->state(fn (DealerReturn $record): string => $record->unitName())->searchable(['brand', 'product', 'imei', 'invoice', 'inbound_tracking_number', 'outbound_tracking_number'])
+                TextColumn::make('product')->label('Produk')->state(fn (DealerReturn $record): string => $record->unitName())
+                    ->searchable(['brand', 'product', 'imei', 'additional_data.imei_2', 'additional_data.serial_number', 'invoice', 'inbound_tracking_number', 'outbound_tracking_number'])
                     ->description(fn (DealerReturn $record): ?string => $record->imei),
-                TextColumn::make('category')->label('Kategori')->badge()->color('gray')
-                    ->description(fn (DealerReturn $record): ?string => $record->subcategory),
+                TextColumn::make('complaint')->label('Kerusakan')->wrap()->limit(65)
+                    ->state(fn (DealerReturn $record): ?string => $record->damageSummary() ?: $record->complaint)
+                    ->description(fn (DealerReturn $record): ?string => isset($record->additional_data['requested_resolution'])
+                        ? 'Usulan · '.$record->additional_data['requested_resolution']
+                        : ($record->category ? $record->categoryLabel() : null))
+                    ->searchable(['complaint', 'additional_data.damage_types', 'additional_data.other_damage', 'additional_data.requested_resolution']),
                 TextColumn::make('purchased_at')->label('Dibeli')->date('d M Y')->sortable()
                     ->description(fn (DealerReturn $record): ?string => $record->purchased_at ? $record->purchased_at->diffInDays($record->created_at->startOfDay()).' hari saat diajukan' : null),
-                TextColumn::make('status')->label('Riwayat')->badge()
+                TextColumn::make('status')->label('Riwayat proses')->badge()
                     ->description(fn (DealerReturn $record): ?string => DealerReturn::RESOLUTIONS[$record->resolution] ?? null)
                     ->formatStateUsing(fn (DealerReturn $record): string => $record->adminStatusLabel())
                     ->color(fn (string $state): string => match ($state) {
                         'completed' => 'success',
                         'approved', 'service' => 'info',
                         'rejected' => 'danger',
+                        'cancelled' => 'gray',
                         default => 'warning',
                     }),
-                TextColumn::make('eligibility')->label('Status')->badge()->placeholder('—')
+                TextColumn::make('eligibility')->label('Status kelayakan')->badge()->placeholder('Belum dinilai')
                     ->state(fn (DealerReturn $record): ?string => $record->eligibility())
                     ->formatStateUsing(fn (string $state): string => DealerReturn::ELIGIBILITY_LABELS[$state])
                     ->color(fn (string $state): string => $state === 'eligible' ? 'success' : 'danger'),
             ])
             ->filters([
-                SelectFilter::make('status')->label('Riwayat')->options(collect(DealerReturn::REVIEW_LABELS)->except('awaiting_handover')->all()),
-                SelectFilter::make('eligibility')->label('Status')->options(DealerReturn::ELIGIBILITY_LABELS)
+                SelectFilter::make('status')->label('Riwayat proses')->options(collect(DealerReturn::REVIEW_LABELS)->except('awaiting_handover')->all()),
+                SelectFilter::make('eligibility')->label('Status kelayakan')->options(DealerReturn::ELIGIBILITY_LABELS)
                     ->query(fn (Builder $query, array $data): Builder => $query->forEligibility($data['value'] ?? null)),
                 SelectFilter::make('resolution')->label('Hasil retur')->multiple()
                     ->options(DealerReturn::INSPECTION_RESULTS + DealerReturn::RESOLUTIONS),
-                SelectFilter::make('category')->label('Kategori')->options(fn (): array => DealerReturnCategory::whereNull('parent_id')->pluck('name', 'code')->all()),
+                SelectFilter::make('category')->label('Kategori lama')
+                    ->options(fn (): array => DealerReturnCategory::whereNull('parent_id')->pluck('name', 'code')->all())
+                    ->visible(fn (): bool => static::getEloquentQuery()->where('category', '!=', '')->exists()),
                 SelectFilter::make('subcategory')->label('Subkategori')
                     ->options(fn (): array => DealerReturnCategory::whereNotNull('parent_id')->pluck('name', 'code')->all())
-                    ->visible(fn (): bool => DealerReturnCategory::whereNotNull('parent_id')->exists()),
+                    ->visible(fn (): bool => static::getEloquentQuery()->whereNotNull('subcategory')->exists()),
             ])
+            ->recordActionsColumnLabel('Aksi')
             ->recordActions([
                 self::returnAction('detail', 'Detail')->authorize('view')
-                    ->visible(fn (DealerReturn $record): bool => ! auth()->user()->canAny(['update', 'receive', 'inspect'], $record))
+                    ->icon(Heroicon::OutlinedEye)
+                    ->color('gray')
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Tutup'),
                 self::decisionAction(),
                 self::returnAction('receive', 'Terima barang')->authorize('receive')
-                    ->modalDescription('Konfirmasi setelah unit tiba di depo. Dealer akan diberi tahu bahwa unit menunggu pemeriksaan fisik.')
+                    ->modalDescription('Konfirmasi setelah unit tiba di gudang. Dealer akan menerima WhatsApp bahwa barang sudah diterima dan sedang diperiksa.')
                     ->modalSubmitActionLabel('Ya, barang sudah diterima')
                     ->action(fn (DealerReturn $record, DealerReturnService $service) => $service->receive($record, auth()->user()))
                     ->successNotificationTitle('Barang diterima. Silakan periksa kondisi unit.'),
@@ -174,8 +189,16 @@ class DealerReturnResource extends Resource
     private static function inspectionAction(): Action
     {
         return self::withConfirmation(self::returnAction('inspect', 'Hasil pemeriksaan')->authorize('inspect'))
-            ->modalDescription('Bandingkan kondisi fisik unit dengan bukti dari dealer, lalu pilih hasil pemeriksaan.')
+            ->modalDescription('Isi hasil pemeriksaan di sini. Dealer akan menerima hasilnya melalui WhatsApp.')
             ->schema([
+                ToggleButtons::make('imei_match')->label('Apakah IMEI unit sesuai dengan faktur?')
+                    ->options(['yes' => 'Sesuai', 'no' => 'Tidak sesuai'])->inline()->required()
+                    ->disabled(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
+                    ->dehydrated(),
+                Textarea::make('findings')->label('Hasil pengecekan')
+                    ->placeholder('Tuliskan kondisi unit dan hasil pengujian untuk dealer.')
+                    ->readOnly(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
+                    ->rows(2)->maxLength(1000)->required(),
                 ToggleButtons::make('resolution')->label('Hasil pemeriksaan fisik')
                     ->options(fn (DealerReturn $record): array => $record->inspectionResults())
                     ->colors(['replacement' => 'success', 'invoice_adjustment' => 'success', 'credit' => 'info', 'exchange' => 'warning', 'unchanged' => 'danger'])
@@ -188,33 +211,37 @@ class DealerReturnResource extends Resource
                         'invoice_adjustment' => 'Cantumkan nomor faktur dan rincian pengurangan tagihan.',
                         'credit' => 'Jelaskan nilai dan cara penggunaan nota kredit.',
                         'exchange' => 'Sebutkan barang pengganti dan cara penukarannya.',
+                        'replacement' => 'Tambahkan catatan untuk dealer jika diperlukan.',
                         default => 'Jelaskan kondisi unit yang tidak memenuhi syarat retur.',
                     })
-                    ->visible(fn (DealerReturn $record, Get $get): bool => $record->requiresInspectionNote($get('resolution')))
+                    ->required(fn (DealerReturn $record, Get $get): bool => $record->requiresInspectionNote($get('resolution')))
                     ->validationMessages(['required' => ':attribute wajib diisi.'])
                     ->readOnly(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
-                    ->rows(2)->maxLength(1000)->required(),
-                FileUpload::make('photo')->label('Foto hasil pemeriksaan')
+                    ->rows(2)->maxLength(1000),
+                FileUpload::make('photo')->label('Foto hasil pemeriksaan (opsional)')
                     ->helperText('JPG atau PNG, maksimal 5 MB. Dealer bisa melihat foto ini di halaman status.')
                     ->visible(fn (Get $get): bool => $get('resolution') === 'unchanged')
                     ->disk('local')->visibility('private')->storeFiles(false)
-                    ->image()->acceptedFileTypes(['image/jpeg', 'image/png'])->maxSize(5120)->required()
+                    ->image()->acceptedFileTypes(['image/jpeg', 'image/png'])->maxSize(5120)
                     ->disabled(fn (ManageDealerReturns $livewire): bool => $livewire->pendingDecision !== null)
                     ->dehydrated(),
             ])
             ->modalSubmitActionLabel('Simpan hasil')
             ->action(function (Action $action, ManageDealerReturns $livewire, DealerReturn $record, array $data, array $arguments, DealerReturnService $service): void {
                 $photo = $data['resolution'] === 'unchanged' ? ($data['photo'] ?? null) : null;
-                if ($data['resolution'] === 'unchanged' && ! ($photo instanceof UploadedFile)) {
+                if ($photo !== null && ! ($photo instanceof UploadedFile)) {
                     throw ValidationException::withMessages(['photo' => 'Unggah foto hasil pemeriksaan.']);
                 }
 
                 self::confirmDecision($action, $livewire, $arguments, [
                     'id' => $record->id, 'choice' => $data['resolution'], 'note' => $data['reason'] ?? null,
                     'photo' => $photo?->getFilename(),
+                    'imei_match' => $data['imei_match'], 'findings' => $data['findings'],
                 ]);
 
-                $service->inspect($record, auth()->user(), $data['resolution'], $data['reason'] ?? null, $photo);
+                $service->inspect($record, auth()->user(), $data['resolution'], $data['reason'] ?? null, $photo, [
+                    'imei_match' => $data['imei_match'], 'findings' => $data['findings'],
+                ]);
                 $livewire->pendingDecision = null;
             })
             ->successNotificationTitle('Hasil pemeriksaan disimpan. Retur selesai.');

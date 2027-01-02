@@ -31,13 +31,18 @@ class DealerReturn extends Model
         'FRESH' => 'Stok belum terjual, masih baru, belum digunakan, dan segel pabrik utuh. Foto dus tanpa membuka segel.',
     ];
 
+    /** Keep the stored value for outstanding returns and their history. */
+    public const AWAITING_DEALER = 'awaiting_signatures';
+
     public const STATUSES = [
+        self::AWAITING_DEALER => 'Menunggu konfirmasi dealer',
+        'cancelled' => 'Dibatalkan oleh dealer',
         'pending' => 'Menunggu verifikasi',
         'revision' => 'Perlu revisi',
         'rejected' => 'Ditolak',
-        'approved' => 'Disetujui untuk dikirim',
+        'approved' => 'Siap dikirim',
         'service' => 'Diarahkan ke Service Center',
-        'awaiting_inspection' => 'Menunggu pemeriksaan',
+        'awaiting_inspection' => 'Barang diterima · Dalam pemeriksaan',
         'awaiting_handover' => 'Menunggu serah terima',
         'shipped' => 'Dalam pengiriman ke depo',
         'received' => 'Unit diterima depo',
@@ -72,7 +77,7 @@ class DealerReturn extends Model
     ];
 
     public const PROGRESS = [
-        'awaiting_inspection' => 'Unit sudah diterima di depo. Kami akan memberi tahu Anda setelah pemeriksaan fisik selesai.',
+        'awaiting_inspection' => 'Barang retur Anda sudah diterima di gudang dan sedang diperiksa. Kami akan mengabari Anda melalui WhatsApp setelah pemeriksaan selesai.',
         'shipped' => 'Resi pengiriman ke depo sudah tercatat. Simpan bukti pengiriman Anda.',
         'received' => 'Unit sudah diterima oleh depo.',
         'processing' => 'Unit sudah masuk tahap pemeriksaan. Hubungi admin untuk informasi lebih lanjut.',
@@ -82,12 +87,15 @@ class DealerReturn extends Model
     ];
 
     public const DECISIONS = [
-        'approved' => self::STATUSES['approved'],
+        'approved' => 'Layak dikirim untuk pemeriksaan',
         'service' => 'Diarahkan ke Service Center',
         'rejected' => 'Tidak layak retur',
     ];
 
-    public const REVIEW_LABELS = ['pending' => 'Menunggu keputusan'] + self::STATUSES;
+    public const REVIEW_LABELS = [
+        'pending' => 'Menunggu keputusan',
+        'awaiting_inspection' => 'Menunggu pemeriksaan',
+    ] + self::STATUSES;
 
     public const ELIGIBILITY_LABELS = [
         'eligible' => 'Layak diretur',
@@ -122,7 +130,7 @@ class DealerReturn extends Model
             $record->token = Str::uuid()->toString();
         });
         static::saving(function (self $record): void {
-            $record->active_imei = in_array($record->status, ['rejected', 'completed', 'service'], true) ? null : $record->imei;
+            $record->active_imei = in_array($record->status, ['rejected', 'cancelled', 'completed', 'service'], true) ? null : $record->imei;
 
             $normalizedPhone = WhatsAppNumber::normalize($record->phone);
             if ($normalizedPhone !== '') {
@@ -161,6 +169,16 @@ class DealerReturn extends Model
     public function unitName(): string
     {
         return trim($this->brand.' '.$this->product) ?: '—';
+    }
+
+    public function damageSummary(): string
+    {
+        $answers = $this->additional_data ?? [];
+
+        return implode(', ', array_map(
+            static fn (string $type): string => $type === 'Lainnya' ? ($answers['other_damage'] ?? $type) : $type,
+            $answers['damage_types'] ?? [],
+        ));
     }
 
     public function number(): string
@@ -208,10 +226,32 @@ class DealerReturn extends Model
             : self::APPROVAL_NOTICE;
     }
 
+    public function canDealerPrint(): bool
+    {
+        return ! in_array($this->status, ['pending', 'revision', 'rejected', 'cancelled', 'service'], true);
+    }
+
+    public function shippingNote(): ?string
+    {
+        return collect($this->history)->last(fn (array $event): bool => in_array($event['status'], [self::AWAITING_DEALER, 'approved'], true)
+            && filled($event['note'] ?? null))['note'] ?? null;
+    }
+
     /** @return array<string, string> */
     public function inspectionResults(): array
     {
         return $this->isFreshReturn() ? self::FRESH_RESULTS : self::INSPECTION_RESULTS;
+    }
+
+    public function finalFormName(): string
+    {
+        return 'Formulir Final '.$this->number().'.'.pathinfo($this->evidence['final_form'], PATHINFO_EXTENSION);
+    }
+
+    /** @return array{imei_match: string, findings: string}|null */
+    public function inspectionDetails(): ?array
+    {
+        return collect($this->history)->firstWhere('status', 'completed')['inspection'] ?? null;
     }
 
     public function requiresInspectionNote(?string $resolution): bool
@@ -246,18 +286,24 @@ class DealerReturn extends Model
             ->where('allows_service', true)->exists();
     }
 
-    public function transition(string $status, ?string $note = null, ?User $reviewer = null, ?ServiceCenter $center = null): void
+    /** @param array{imei_match: string, findings: string}|null $inspection */
+    public function transition(string $status, ?string $note = null, ?User $reviewer = null, ?ServiceCenter $center = null, ?array $inspection = null): void
     {
         $allowed = $reviewer
             ? $this->exists && match ($this->status) {
                 'pending', 'revision' => isset(self::DECISIONS[$status]),
                 'approved' => $status === 'awaiting_inspection',
                 'awaiting_inspection' => $status === 'completed' && isset($this->inspectionResults()[$this->resolution])
-                    && (! $this->requiresInspectionNote($this->resolution) || filled($note))
-                    && ($this->resolution !== 'unchanged' || filled($this->evidence['inspection'] ?? null)),
+                    && in_array($inspection['imei_match'] ?? null, ['yes', 'no'], true)
+                    && filled($inspection['findings'] ?? null)
+                    && (! $this->requiresInspectionNote($this->resolution) || filled($note)),
                 default => false,
             }
-        : $status === 'pending' && (! $this->exists || $this->status === 'revision');
+        : match ($status) {
+            'pending' => ! $this->exists || $this->status === 'revision',
+            'approved', 'cancelled' => $this->exists && $this->status === self::AWAITING_DEALER,
+            default => false,
+        };
 
         if (! $allowed) {
             throw ValidationException::withMessages(['status' => 'Keputusan tidak tersedia untuk pengajuan ini.']);
@@ -282,10 +328,15 @@ class DealerReturn extends Model
             $this->service_center = $contact;
         }
 
+        if ($reviewer && $status === 'approved') {
+            $status = self::AWAITING_DEALER;
+        }
+
         $this->status = $status;
         $this->history = [...($this->history ?? []), [
             'status' => $status, 'note' => $note, 'at' => now()->format('d/m/Y H:i'),
             'user_id' => $reviewer?->id, 'by' => $reviewer?->name ?? $this->dealer,
+            ...($status === 'completed' ? ['inspection' => $inspection] : []),
         ]];
         $this->save();
     }

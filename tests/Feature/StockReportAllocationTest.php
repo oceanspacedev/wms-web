@@ -284,6 +284,55 @@ class StockReportAllocationTest extends TestCase
         $this->assertFalse($allocation->lines()->whereIn('sku', ['AT-0001', 'AT-0002', 'FG2-01059', 'FG3-00097', 'ACC-20387'])->exists());
     }
 
+    public function test_stock_only_upload_uses_only_unambiguous_csa_sales_for_the_company_in_the_header(): void
+    {
+        $msi = BadanUsaha::where('kode', 'MSI')->sole();
+        $top = BadanUsaha::where('kode', 'TOP')->sole();
+        $sales = $this->salesUpload([['GMBDG', 'FG-1', self::CAMON, 60]]);
+        $shipment = fn (BadanUsaha $company): CsaShipment => CsaShipment::create([
+            'csa_import_id' => $sales->id,
+            'source' => CsaShipment::SOURCE_CSA,
+            'no_sj' => 'SJ-'.$company->kode,
+            'badan_usaha' => $company->nama,
+            'kode_gudang' => 'GMBDG',
+            'target_sheet' => 'BANDUNG',
+        ]);
+        $other = $shipment($top);
+        $path = $this->stockReport([['GMBDG', 'FG-1', self::CAMON, 'ANDROID', 10]]);
+        $upload = fn (): StockAllocation => app(StockAllocationService::class)->importWorkbook($path, 'stok.xlsx', 30, 2, null)['allocations'][0];
+
+        try {
+            $wrongCompany = $upload();
+            $shipment($msi);
+            $mixed = $upload();
+            $other->delete();
+            $matched = $upload();
+        } finally {
+            unlink($path);
+        }
+
+        foreach ([$wrongCompany, $mixed] as $pending) {
+            $this->assertSame($msi->id, $pending->badan_usaha_id);
+            $this->assertStringContainsString('Laporan Penjualan CSA', $pending->import_issue);
+            $this->assertNull($pending->sales_import_id);
+        }
+        $this->assertSame($sales->id, $matched->sales_import_id);
+        $this->assertSame(60, $matched->lines()->sole()->sales_qty);
+    }
+
+    public function test_stock_report_cannot_be_reassigned_to_another_company_by_manual_selection(): void
+    {
+        $top = BadanUsaha::where('kode', 'TOP')->sole();
+        $path = $this->stockReport([['GMBDG', 'FG-1', self::CAMON, 'ANDROID', 10]]);
+
+        try {
+            $this->expectExceptionMessage('Badan usaha yang dipilih tidak cocok');
+            app(StockAllocationService::class)->importWorkbook($path, 'stok.xlsx', 30, 2, null, true, $top->id);
+        } finally {
+            unlink($path);
+        }
+    }
+
     public function test_transfers_can_be_filtered_by_brand(): void
     {
         $tecnoName = 'TECNO - HP 4G - CAMON 50 - CN5 8/128 - N - NEBULA TITANIUM';

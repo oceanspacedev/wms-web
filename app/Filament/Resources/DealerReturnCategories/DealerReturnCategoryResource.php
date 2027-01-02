@@ -31,6 +31,10 @@ class DealerReturnCategoryResource extends Resource
 {
     protected static ?string $model = DealerReturnCategory::class;
 
+    protected static bool $shouldRegisterNavigation = false;
+
+    protected static bool $isGloballySearchable = false;
+
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedAdjustmentsHorizontal;
 
     protected static UnitEnum|string|null $navigationGroup = 'Master Data';

@@ -32,35 +32,54 @@ class DealerReturnService
         });
     }
 
-    public function inspect(DealerReturn $record, User $admin, string $resolution, ?string $reason = null, ?UploadedFile $photo = null): void
+    /** @param array{findings?: string, imei_match?: string} $inspection */
+    public function inspect(DealerReturn $record, User $admin, string $resolution, ?string $reason = null, ?UploadedFile $photo = null, array $inspection = []): void
     {
-        $path = null;
+        $stored = [];
         try {
-            $this->handle($record, $admin, 'inspect', function (DealerReturn $claim) use ($admin, $resolution, $reason, $photo, &$path): void {
+            $this->handle($record, $admin, 'inspect', function (DealerReturn $claim) use ($admin, $resolution, $reason, $photo, $inspection, &$stored): void {
                 $needsNote = $claim->requiresInspectionNote($resolution);
-                Validator::make(compact('resolution', 'reason', 'photo'), [
+                $data = Validator::make(compact('resolution', 'reason', 'photo') + $inspection, [
                     'resolution' => ['required', Rule::in(array_keys($claim->inspectionResults()))],
-                    'reason' => [Rule::excludeIf(! $needsNote), 'required', 'string', 'max:1000'],
-                    'photo' => ['exclude_unless:resolution,unchanged', 'required', 'image', 'mimes:jpg,jpeg,png', 'max:5120'],
-                ], [], ['reason' => $resolution === 'unchanged' ? 'alasan pengembalian' : 'keterangan untuk dealer', 'photo' => 'foto pemeriksaan'])->validate();
+                    'imei_match' => ['required', Rule::in(['yes', 'no'])],
+                    'findings' => ['required', 'string', 'max:1000'],
+                    'reason' => [$needsNote ? 'required' : 'nullable', 'string', 'max:1000'],
+                    'photo' => ['exclude_unless:resolution,unchanged', 'nullable', 'image', 'mimes:jpg,jpeg,png', 'max:5120'],
+                ], [], [
+                    'reason' => $resolution === 'unchanged' ? 'alasan pengembalian' : 'keterangan untuk dealer',
+                    'photo' => 'foto pemeriksaan', 'findings' => 'hasil pengecekan',
+                    'imei_match' => 'kesesuaian IMEI',
+                ])->validate();
 
-                if ($resolution === 'unchanged') {
-                    $path = Storage::disk('local')->putFile('dealer-returns/'.$claim->id.'/inspection', $photo);
-                    if (! $path) {
-                        throw ValidationException::withMessages(['photo' => 'Foto pemeriksaan gagal disimpan. Silakan coba lagi.']);
-                    }
-                    $claim->evidence = [...($claim->evidence ?? []), 'inspection' => $path];
+                if (isset($data['photo'])) {
+                    $stored['inspection'] = $this->storeInspectionPhoto($claim, $data['photo']);
                 }
 
+                $claim->evidence = [...($claim->evidence ?? []), ...$stored];
                 $claim->resolution = $resolution;
-                $claim->transition('completed', $needsNote ? trim($reason) : null, $admin);
+                $claim->transition('completed', filled($reason) ? trim($reason) : null, $admin, inspection: [
+                    'imei_match' => $data['imei_match'], 'findings' => trim($data['findings']),
+                ]);
             });
         } catch (Throwable $exception) {
-            if ($path && (DealerReturn::find($record->id)?->evidence['inspection'] ?? null) !== $path) {
-                Storage::disk('local')->delete($path);
+            if ($stored) {
+                $unlinked = array_diff($stored, DealerReturn::find($record->id)?->evidence ?? []);
+                if ($unlinked) {
+                    Storage::disk('local')->delete(array_values($unlinked));
+                }
             }
             throw $exception;
         }
+    }
+
+    private function storeInspectionPhoto(DealerReturn $claim, UploadedFile $file): string
+    {
+        $path = Storage::disk('local')->putFile('dealer-returns/'.$claim->id.'/inspection', $file);
+        if (! $path) {
+            throw ValidationException::withMessages(['photo' => 'Lampiran pemeriksaan gagal disimpan. Silakan coba lagi.']);
+        }
+
+        return $path;
     }
 
     /** @param Closure(DealerReturn): void $change */

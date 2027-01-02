@@ -62,7 +62,7 @@ class TransfersRelationManager extends RelationManager
                 TextColumn::make('product_name')
                     ->label('Produk')
                     ->weight('medium')
-                    ->description(fn (StockAllocationTransfer $record): string => $record->sku.' · '.$record->region)
+                    ->description(fn (StockAllocationTransfer $record): string => $record->sku.($this->ownerRecord->direct_transfer ? '' : ' · '.$record->region))
                     ->searchable(['product_name', 'sku'])
                     ->wrap(),
                 ViewColumn::make('route')
@@ -70,6 +70,7 @@ class TransfersRelationManager extends RelationManager
                     ->state(fn (StockAllocationTransfer $record): array => [
                         'from' => $record->from_warehouse,
                         'to' => $record->to_warehouse,
+                        'fromStock' => $record->fromLine?->stock,
                         'fromCover' => $this->dosTransition($record->fromLine),
                         'toCover' => $this->dosTransition($record->toLine),
                     ])
@@ -104,6 +105,7 @@ class TransfersRelationManager extends RelationManager
                     ->options(StockAllocationTransfer::STATUS_LABELS),
                 SelectFilter::make('region')
                     ->label('Region')
+                    ->hidden(fn (): bool => $this->ownerRecord->direct_transfer)
                     ->options(fn (): array => $this->distinct('region')),
                 SelectFilter::make('from_warehouse')
                     ->label('Dari Gudang')
@@ -120,7 +122,7 @@ class TransfersRelationManager extends RelationManager
                         ->icon(Heroicon::OutlinedInformationCircle)
                         ->color('gray')
                         ->modalHeading(fn (StockAllocationTransfer $record): string => $record->from_warehouse.' → '.$record->to_warehouse)
-                        ->modalDescription(fn (StockAllocationTransfer $record): string => $record->product_name.' · '.$record->sku.' · '.$record->region)
+                        ->modalDescription(fn (StockAllocationTransfer $record): string => $record->product_name.' · '.$record->sku.($this->ownerRecord->direct_transfer ? '' : ' · '.$record->region))
                         ->modalWidth(Width::TwoExtraLarge)
                         ->modalSubmitAction(false)
                         ->modalCancelActionLabel('Tutup')
@@ -378,7 +380,7 @@ class TransfersRelationManager extends RelationManager
         $toLaku = (float) $to->avg_daily_sales;
         $toTargetQty = (int) ceil($toTarget * $toLaku);
 
-        $salesPrefix = $this->ownerRecord->usesStockReport() ? 'Penjualan CSA' : 'Total terjual';
+        $salesPrefix = $this->ownerRecord->usesStockReport() ? $this->ownerRecord->salesSource() : 'Total terjual';
         $salesLabel = fn (StockAllocationLine $line): string => $line->sales_days > 0
             ? $salesPrefix.' ('.$line->sales_days.' hari)'
             : $salesPrefix;
@@ -390,7 +392,7 @@ class TransfersRelationManager extends RelationManager
             ? implode(' · ', array_filter([
                 'Stok per '.$this->ownerRecord->stock_date->format('d/m/Y'),
                 $this->ownerRecord->sales_start && $this->ownerRecord->sales_end
-                    ? 'Penjualan CSA '.$this->ownerRecord->sales_start->format('d/m').'–'.$this->ownerRecord->sales_end->format('d/m/Y').' ('.((int) $this->ownerRecord->sales_start->diffInDays($this->ownerRecord->sales_end) + 1).' hari)'
+                    ? $salesPrefix.' '.$this->ownerRecord->sales_start->format('d/m').'–'.$this->ownerRecord->sales_end->format('d/m/Y').' ('.((int) $this->ownerRecord->sales_start->diffInDays($this->ownerRecord->sales_end) + 1).' hari)'
                     : null,
             ]))
             : null;

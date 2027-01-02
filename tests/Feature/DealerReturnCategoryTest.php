@@ -23,7 +23,7 @@ class DealerReturnCategoryTest extends TestCase
 
     private DealerReturnCategory $doa;
 
-    private array $contact = ['dealer' => 'Toko Jaya', 'pic' => 'Ayu', 'phone' => '081234567890', 'category' => 'DOA'];
+    private array $contact = ['dealer' => 'Toko Jaya', 'pic' => 'Ayu', 'phone' => '081234567890', 'category' => 'DOA', 'declaration' => '1'];
 
     protected function setUp(): void
     {
@@ -65,7 +65,7 @@ class DealerReturnCategoryTest extends TestCase
                 'modes' => ['front' => 'required', 'sale' => 'hidden'] + $modes,
             ])->assertHasNoActionErrors();
         $this->assertEquals($modes, $parent->fresh()->modes);
-        $this->get(route('returns.create'))->assertOk()->assertSee(['Klaim garansi', 'Kerusakan layar', 'Piksel mati']);
+        $this->get(route('returns.create'))->assertOk()->assertDontSee(['Klaim garansi', 'Kerusakan layar', 'Piksel mati']);
         $this->post(route('returns.store'), $contact)->assertSessionHasErrors('subcategory');
         $this->post(route('returns.store'), $this->contact + ['subcategory' => $child->code])->assertSessionHasErrors('subcategory');
         $this->post(route('returns.store'), ['category' => $child->code] + $this->contact)->assertSessionHasErrors('category');
@@ -105,7 +105,7 @@ class DealerReturnCategoryTest extends TestCase
         $this->get(route('returns.create'))->assertDontSee('Dead on Arrival')->assertDontSee($child->code);
         $this->post(route('returns.store'), $this->contact + ['subcategory' => $child->code])->assertSessionHasErrors('category');
         DealerReturnCategory::query()->update(['is_active' => false]);
-        $this->get(route('returns.create'))->assertOk()->assertSee('Belum ada kategori retur aktif.')->assertDontSee('Kirim pengajuan');
+        $this->get(route('returns.create'))->assertOk()->assertDontSee('Belum ada kategori retur aktif.')->assertSee('Kirim pengajuan');
     }
 
     public function test_fresh_returns_require_an_invoice_reason_and_sealed_box_photos_but_allow_old_stock(): void
@@ -118,9 +118,7 @@ class DealerReturnCategoryTest extends TestCase
             'Faktur pembelian', 'Label IMEI dus', 'Alasan retur', 'Dus tampak depan', 'Dus tampak belakang', 'Segel pabrik utuh',
         ], $keys);
         $this->get(route('returns.create'))->assertOk()
-            ->assertSee('FRESH · Retur Fresh')
-            ->assertSee('value="FRESH" data-earliest-purchase=""', false)
-            ->assertSee('value="DOA" data-earliest-purchase="'.today()->subDays(45)->toDateString().'"', false);
+            ->assertDontSee(['FRESH · Retur Fresh', 'data-earliest-purchase', 'name="category"', 'name="subcategory"'], false);
 
         $contact = ['category' => 'FRESH'] + $this->contact;
         $this->post(route('returns.store'), $contact)->assertSessionHasErrors(array_keys($fields))
@@ -131,6 +129,7 @@ class DealerReturnCategoryTest extends TestCase
         $data = $contact + [
             'invoice' => 'INV-FRESH', 'brand' => 'Samsung', 'product' => 'Galaxy A36', 'imei' => '123456789012345',
             'purchased_at' => today()->subDays(120)->toDateString(),
+            'damage_types' => ['Lainnya'], 'activated_at' => 'invalid', 'service_location' => 'ignored',
         ];
         foreach ($fields as $key => $field) {
             if ($field['type'] === 'photo') {
@@ -143,7 +142,7 @@ class DealerReturnCategoryTest extends TestCase
         $claim = DealerReturn::sole();
         $this->assertSame('FRESH', $claim->category);
         $this->assertSame('pending', $claim->status);
-        $this->assertSame(['Stok belum terjual'], array_values($claim->additional_data));
+        $this->assertSame(['Stok belum terjual'], collect($claim->additional_data)->except('declaration')->values()->all());
         $this->assertCount(5, $claim->evidence);
         $this->assertNull($claim->complaint);
         $this->get(route('returns.status', $claim->token))->assertOk()->assertSee('Retur Fresh');
@@ -239,10 +238,10 @@ class DealerReturnCategoryTest extends TestCase
 
         $this->seed(DealerReturnCategorySeeder::class);
         $this->assertDatabaseCount('dealer_return_categories', 4);
-        $this->get(route('returns.create'))->assertOk()->assertSee('Nama sales')
-            ->assertViewHas('configurations', fn (array $forms): bool => count($forms['DOA']) === 4
-                && $forms['FISIK']['damage']['mode'] === 'required'
-                && $forms['DAP']['sold_at']['mode'] === 'required');
+        $this->get(route('returns.create'))->assertOk()->assertSee('Nama Sales')->assertDontSee('Nota konsumen');
+        $this->assertCount(4, $this->doa->refresh()->formFields());
+        $this->assertSame('required', DealerReturnCategory::where('code', 'FISIK')->sole()->formFields()['damage']['mode']);
+        $this->assertSame('required', DealerReturnCategory::where('code', 'DAP')->sole()->formFields()['sold_at']['mode']);
 
         $this->post(route('returns.store'), $this->contact)->assertSessionHasErrors(['front', 'sale'])
             ->assertSessionDoesntHaveErrors(['imei', 'issue', 'purchased_at', 'complaint']);

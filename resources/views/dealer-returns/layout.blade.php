@@ -11,7 +11,7 @@
 </head>
 <body class="dealer-return min-h-screen w-full overflow-x-clip bg-white font-sans text-slate-900 antialiased">
 <header class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-    <div class="mx-auto flex max-w-5xl items-center justify-between gap-2 px-4 py-3 sm:gap-4 sm:px-8 sm:py-4">
+    <div class="mx-auto flex max-w-4xl items-center justify-between gap-2 px-4 py-3 sm:gap-4 sm:px-8 sm:py-4">
         <div class="flex min-w-0 items-center gap-2.5 sm:gap-4">
             <a href="{{ route('returns.create') }}" class="flex shrink-0 items-center" aria-label="WMS">
                 <img src="{{ asset('images/logo.svg') }}" alt="WMS" class="h-6 w-auto sm:h-7">
@@ -33,7 +33,7 @@
         </div>
     </div>
 </header>
-<main class="mx-auto w-full max-w-5xl px-4 pt-6 pb-14 sm:px-8 sm:pt-12 sm:pb-16">
+<main class="mx-auto w-full px-4 pt-6 pb-14 sm:px-8 sm:pb-16 max-w-4xl sm:pt-8">
     @yield('content')
 </main>
 @if ($copyUrl)

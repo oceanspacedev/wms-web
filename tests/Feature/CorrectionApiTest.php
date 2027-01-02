@@ -68,6 +68,39 @@ class CorrectionApiTest extends TestCase
         $this->assertSame(['2610006868', '4 koli'], [$order->no_sj, $order->notes]);
     }
 
+    public function test_an_emptied_nota_value_becomes_zero(): void
+    {
+        $bandung = $this->depo('BANDUNG');
+        $budi = $this->account('Budi', $bandung);
+        $rina = $this->account('Rina', $bandung, 'admin');
+        $order = $this->sj($budi);
+
+        $this->correct("/api/tracking-orders/{$order->id}/corrections", $budi, ['jumlah_value_nota' => ''])->assertOk();
+        $correction = $order->pendingCorrection();
+        $this->assertEquals([1500000, 0], [$correction->changes[0]['old'], $correction->changes[0]['new']]);
+
+        $this->corrections()->approve($correction, $rina);
+
+        $this->assertSame('0.00', $order->refresh()->jumlah_value_nota);
+    }
+
+    public function test_an_emptied_nota_value_already_waiting_can_still_be_approved(): void
+    {
+        $bandung = $this->depo('BANDUNG');
+        $budi = $this->account('Budi', $bandung);
+        $rina = $this->account('Rina', $bandung, 'admin');
+        $order = $this->sj($budi);
+        $this->correct("/api/tracking-orders/{$order->id}/corrections", $budi, ['jumlah_value_nota' => '0'])->assertOk();
+
+        // Dikirim sebelum nilai kosong dibaca sebagai 0
+        $correction = $order->pendingCorrection();
+        $correction->update(['changes' => [[...$correction->changes[0], 'new' => null]]]);
+
+        $this->corrections()->approve($correction->refresh(), $rina);
+
+        $this->assertSame('0.00', $order->refresh()->jumlah_value_nota);
+    }
+
     public function test_only_one_correction_may_wait_at_a_time(): void
     {
         $bandung = $this->depo('BANDUNG');

@@ -2,16 +2,20 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\ConfirmDealerReturnRequest;
 use App\Http\Requests\StoreDealerReturnRequest;
 use App\Jobs\SendDealerReturnWhatsAppJob;
 use App\Models\DealerReturn;
-use App\Models\DealerReturnCategory;
 use App\Models\WhatsappOtp;
+use App\Services\DealerReturnDocument;
 use App\Services\WhatsAppOtpService;
+use App\Support\DealerReturnForm;
+use App\Support\DealerReturnSession;
 use App\Support\WhatsAppNumber;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
@@ -22,25 +26,15 @@ use Throwable;
 
 class DealerReturnController extends Controller
 {
-    private const TRACK_PHONE_SESSION = 'dealer_return_phone';
-
     private const TRACK_OTP_PHONE_SESSION = 'dealer_return_otp_phone';
 
     public function create(): View
     {
-        $categories = DealerReturnCategory::activeRoots();
-        $configurations = [];
-        foreach ($categories as $category) {
-            if ($category->activeChildren->isEmpty()) {
-                $configurations[$category->code] = $category->formFields();
-            }
-            foreach ($category->activeChildren as $child) {
-                $configurations[$child->code] = $child->formFields();
-            }
-        }
+        $settings = DealerReturnForm::settings();
 
         return view('dealer-returns.form', [
-            'claim' => null, 'categories' => $categories, 'configurations' => $configurations,
+            'claim' => null, 'fields' => DealerReturnForm::fields($settings),
+            'title' => $settings['title'], 'description' => $settings['description'],
         ]);
     }
 
@@ -51,7 +45,7 @@ class DealerReturnController extends Controller
 
     public function track(Request $request): View
     {
-        $verifiedPhone = $request->session()->get(self::TRACK_PHONE_SESSION);
+        $verifiedPhone = $request->session()->get(DealerReturnSession::PHONE);
         $pendingPhone = $request->session()->get(self::TRACK_OTP_PHONE_SESSION);
 
         if (is_string($verifiedPhone) && $verifiedPhone !== '') {
@@ -67,10 +61,14 @@ class DealerReturnController extends Controller
             ]);
         }
 
+        $tokens = $request->session()->get(DealerReturnSession::SUBMISSIONS, []);
+
         return view('dealer-returns.track', [
             'verifiedPhone' => null,
             'pendingPhone' => is_string($pendingPhone) && $pendingPhone !== '' ? $pendingPhone : null,
-            'claims' => null,
+            'claims' => $tokens && ! $pendingPhone
+                ? DealerReturn::query()->whereIn('token', $tokens)->latest('id')->get()
+                : collect(),
         ]);
     }
 
@@ -133,14 +131,14 @@ class DealerReturnController extends Controller
 
         $request->session()->regenerate();
         $request->session()->forget(self::TRACK_OTP_PHONE_SESSION);
-        $request->session()->put(self::TRACK_PHONE_SESSION, $number);
+        $request->session()->put(DealerReturnSession::PHONE, $number);
 
         return to_route('returns.track');
     }
 
     public function logoutTrack(Request $request): RedirectResponse
     {
-        $request->session()->forget([self::TRACK_PHONE_SESSION, self::TRACK_OTP_PHONE_SESSION]);
+        $request->session()->forget([DealerReturnSession::PHONE, self::TRACK_OTP_PHONE_SESSION, DealerReturnSession::SUBMISSIONS]);
 
         return to_route('returns.track');
     }
@@ -150,11 +148,99 @@ class DealerReturnController extends Controller
         if ($claim->status === 'revision') {
             return view('dealer-returns.form', [
                 'claim' => $claim,
-                'configurations' => [$claim->category => $claim->submissionFields()],
+                'fields' => $claim->submissionFields(),
             ]);
         }
 
-        return view('dealer-returns.status', compact('claim'));
+        return $this->statusView($claim);
+    }
+
+    public function confirmationPage(Request $request, DealerReturn $claim): View|RedirectResponse
+    {
+        if ($claim->status !== DealerReturn::AWAITING_DEALER) {
+            return to_route('returns.status', $claim->token);
+        }
+
+        if (! $request->hasValidSignature()) {
+            return to_route('returns.track')->withErrors(['link' => 'Tautan konfirmasi tidak berlaku. Buka pengajuan melalui Cek status retur.']);
+        }
+
+        return $this->statusView($claim, $request->fullUrl());
+    }
+
+    private function statusView(DealerReturn $claim, ?string $confirmationUrl = null): View
+    {
+        $owner = DealerReturnSession::owns($claim);
+        $admin = Gate::allows('view', $claim);
+
+        return view('dealer-returns.status', [
+            'claim' => $claim,
+            'canSeeDetails' => $owner || $admin,
+            'canPrint' => $this->canPrint($claim),
+            'confirmationUrl' => $confirmationUrl ?? ($owner ? route('returns.confirm', $claim->token) : null),
+        ]);
+    }
+
+    private function canPrint(DealerReturn $claim): bool
+    {
+        return ($claim->canDealerPrint() && DealerReturnSession::owns($claim)) || Gate::allows('view', $claim);
+    }
+
+    public function downloadPdf(Request $request, DealerReturn $claim, DealerReturnDocument $document): Response|RedirectResponse
+    {
+        if (! $this->canPrint($claim)) {
+            abort_unless($claim->canDealerPrint() && $request->has('signature'), 403);
+            if (! $request->hasValidSignature()) {
+                return to_route('returns.track')->withErrors(['link' => 'Tautan PDF tidak berlaku. Unduh kembali melalui Cek status retur.']);
+            }
+        }
+
+        return response($document->pdf($claim), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$claim->number().'.pdf"',
+            'Cache-Control' => 'private, no-store',
+        ]);
+    }
+
+    public function confirmShipment(ConfirmDealerReturnRequest $request, DealerReturn $claim): RedirectResponse
+    {
+        $status = $request->validated('decision') === 'approve' ? 'approved' : 'cancelled';
+
+        DB::transaction(function () use ($request, $claim, $status): void {
+            $locked = DealerReturn::query()->lockForUpdate()->findOrFail($claim->id);
+            abort_unless($locked->status === DealerReturn::AWAITING_DEALER, 409);
+            abort_unless(DealerReturnSession::owns($locked) || $request->hasValidSignature(), 403);
+
+            $locked->transition($status);
+            SendDealerReturnWhatsAppJob::dispatch(
+                (int) $locked->id,
+                SendDealerReturnWhatsAppJob::EVENT_REVIEWED,
+                $status === 'approved' ? $locked->shippingNote() : null,
+                $status,
+            )->afterCommit();
+        });
+
+        return to_route('returns.status', $claim->token)->with('dealer_decision_id', $claim->id);
+    }
+
+    public function printForm(DealerReturn $claim, DealerReturnDocument $document): Response
+    {
+        abort_unless($this->canPrint($claim), 403);
+
+        return response()->view('dealer-returns.print', [
+            'claim' => $claim, 'pages' => $document->pages($claim),
+        ], 200, ['Cache-Control' => 'private, no-store']);
+    }
+
+    public function downloadForm(DealerReturn $claim, DealerReturnDocument $document): Response
+    {
+        abort_unless($this->canPrint($claim), 403);
+
+        return response($document->word($claim), 200, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'Content-Disposition' => 'attachment; filename="'.$claim->number().'.docx"',
+            'Cache-Control' => 'private, no-store',
+        ]);
     }
 
     public function revise(StoreDealerReturnRequest $request, DealerReturn $claim): RedirectResponse
@@ -178,18 +264,18 @@ class DealerReturnController extends Controller
                     $uploaded[$key] = $path;
                 }
             }
-            $claim = DB::transaction(function () use ($claim, $request, $keys, $uploaded): DealerReturn {
+            $claim = DB::transaction(function () use ($claim, $request, $uploaded): DealerReturn {
                 if ($claim->exists) {
                     $claim = DealerReturn::query()->lockForUpdate()->findOrFail($claim->id);
                     abort_unless($claim->status === 'revision', 409);
                 }
                 $claim->fill($request->safe()->only($claim->getFillable()));
                 if (! $claim->exists) {
+                    $claim->category = $request->validated('category') ?? '';
                     $claim->category_label = $request->categoryLabel();
                     $claim->subcategory = $request->validated('subcategory') ?: null;
                     $claim->form_fields = $request->formFields();
-                    $claim->additional_data = array_filter($request->safe()->except($keys),
-                        fn (string $key): bool => str_starts_with($key, 'extra_'), ARRAY_FILTER_USE_KEY);
+                    $claim->additional_data = $request->additionalData();
                 }
                 $claim->evidence = $uploaded + ($claim->evidence ?? []);
                 $claim->transition('pending');
@@ -206,12 +292,23 @@ class DealerReturnController extends Controller
         Storage::disk('local')->delete(array_values(array_intersect_key($old, $uploaded)));
 
         if ($isNew) {
-            SendDealerReturnWhatsAppJob::dispatch((int) $claim->id, SendDealerReturnWhatsAppJob::EVENT_SUBMITTED)->afterCommit();
-
-            return to_route('returns.status', $claim->token)->with('submitted_return_id', $claim->id);
+            $request->session()->push(DealerReturnSession::SUBMISSIONS, $claim->token);
         }
 
-        return to_route('returns.status', $claim->token);
+        SendDealerReturnWhatsAppJob::dispatch((int) $claim->id, SendDealerReturnWhatsAppJob::EVENT_SUBMITTED)->afterCommit();
+
+        return to_route('returns.status', $claim->token)->with('submitted_return_id', $claim->id);
+    }
+
+    public function finalForm(DealerReturn $claim): BinaryFileResponse
+    {
+        abort_unless(DealerReturnSession::owns($claim) || Gate::allows('view', $claim), 403);
+        $path = $claim->evidence['final_form'] ?? null;
+        abort_unless($claim->status === 'completed' && $path && Storage::disk('local')->exists($path), 404);
+
+        return response()->download(Storage::disk('local')->path($path), $claim->finalFormName(), [
+            'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     public function inspectionPhoto(DealerReturn $claim): BinaryFileResponse
